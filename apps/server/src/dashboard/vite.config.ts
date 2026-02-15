@@ -24,6 +24,7 @@ export default defineConfig({
       '/auth': 'http://localhost:3000',
       '/billing': 'http://localhost:3000',
       '/ingest': 'http://localhost:3000',
+      '/analytics': 'http://localhost:3000',
     },
   },
 });

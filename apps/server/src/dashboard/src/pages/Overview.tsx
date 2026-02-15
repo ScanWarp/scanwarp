@@ -1,3 +1,4 @@
+import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { Badge } from '../components/Badge';
@@ -124,6 +125,12 @@ export function Overview() {
         </section>
       </div>
 
+      {/* Analytics: Event Volume Chart */}
+      <EventVolumeChart />
+
+      {/* Analytics: Top Errors */}
+      <TopErrorsTable />
+
       {/* Recent problems */}
       {errorEvents.length > 0 && (
         <section>
@@ -158,5 +165,108 @@ function StatCard({ label, hint, value, color }: { label: string; hint: string; 
       <p className={`text-2xl font-bold mt-1.5 ${color}`}>{value}</p>
       <p className="text-[11px] text-brown mt-1">{hint}</p>
     </div>
+  );
+}
+
+/**
+ * Event volume bar chart — events per hour over the last 24h.
+ * Rendered as inline SVG, no charting library needed.
+ */
+function EventVolumeChart() {
+  const [buckets, setBuckets] = useState<Array<{ bucket: string; count: number }>>([]);
+
+  useEffect(() => {
+    const now = new Date();
+    const from = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    api.getEventTimeSeries({
+      project_id: 'default',
+      interval: '1h',
+      from: from.toISOString(),
+      to: now.toISOString(),
+    }).then((res) => setBuckets(res.buckets || [])).catch(() => {});
+  }, []);
+
+  if (buckets.length === 0) return null;
+
+  const maxCount = Math.max(...buckets.map((b) => b.count), 1);
+  const barWidth = 100 / buckets.length;
+  const chartHeight = 120;
+
+  return (
+    <section>
+      <div className="mb-3">
+        <h2 className="section-title">Event Volume</h2>
+        <p className="text-xs text-brown mt-1">Events per hour over the last 24 hours</p>
+      </div>
+      <div className="card p-4">
+        <svg viewBox={`0 0 ${buckets.length * 20} ${chartHeight}`} className="w-full" style={{ height: chartHeight }}>
+          {buckets.map((b, i) => {
+            const barH = (b.count / maxCount) * (chartHeight - 20);
+            return (
+              <g key={i}>
+                <rect
+                  x={i * 20 + 2}
+                  y={chartHeight - barH - 10}
+                  width={barWidth > 1 ? 16 : barWidth * 18}
+                  height={barH}
+                  rx={2}
+                  className="fill-accent-orange"
+                  opacity={0.8}
+                >
+                  <title>{`${b.bucket}: ${b.count} events`}</title>
+                </rect>
+              </g>
+            );
+          })}
+        </svg>
+        <div className="flex justify-between text-[10px] text-brown mt-1 font-mono">
+          <span>24h ago</span>
+          <span>now</span>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/**
+ * Top errors table — top 5 error fingerprints with count and last seen.
+ */
+function TopErrorsTable() {
+  const [errors, setErrors] = useState<Array<{ fingerprint: string; message: string; count: number; last_seen: string }>>([]);
+
+  useEffect(() => {
+    const now = new Date();
+    const from = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    api.getTopErrors({
+      project_id: 'default',
+      from: from.toISOString(),
+      to: now.toISOString(),
+      limit: '5',
+    }).then((res) => setErrors(res.errors || [])).catch(() => {});
+  }, []);
+
+  if (errors.length === 0) return null;
+
+  return (
+    <section>
+      <div className="mb-3">
+        <h2 className="section-title">Top Errors</h2>
+        <p className="text-xs text-brown mt-1">Most frequent errors in the last 24 hours</p>
+      </div>
+      <div className="card divide-y divide-sand-dark">
+        {errors.map((err) => (
+          <div key={err.fingerprint} className="p-4 flex items-center justify-between gap-4">
+            <div className="min-w-0 flex-1">
+              <p className="text-sm truncate">{err.message}</p>
+              <p className="text-xs text-brown mt-1 font-mono">{err.fingerprint.substring(0, 12)}</p>
+            </div>
+            <div className="text-right shrink-0">
+              <p className="text-sm font-bold text-accent-red">{err.count}x</p>
+              <p className="text-[10px] text-brown">{timeAgo(err.last_seen)}</p>
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }

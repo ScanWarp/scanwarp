@@ -3,6 +3,7 @@ packages:
   - packages/core
   - packages/instrument
   - packages/browser
+  - packages/mcp
   - apps/*
   - apps/server/src/dashboard
 

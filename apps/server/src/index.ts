@@ -4,6 +4,7 @@ import fastifyStatic from '@fastify/static';
 import path from 'path';
 import fs from 'fs';
 import type { WebhookPayload, VercelLogDrainPayload } from '@scanwarp/core';
+import { computeFingerprint } from '@scanwarp/core';
 import { createDatabase } from './db/index.js';
 import { MonitorRunner } from './monitoring/MonitorRunner.js';
 import { AnomalyDetector } from './monitoring/AnomalyDetector.js';
@@ -20,8 +21,11 @@ import { registerBillingRoutes } from './billing/routes.js';
 import { registerSSERoutes, broadcastEvent } from './sse/events.js';
 import { RetentionWorker } from './workers/retention.js';
 import { isCloudMode } from './auth/middleware.js';
+import { ClickHouseAnalytics } from './analytics/clickhouse.js';
+import { registerAnalyticsRoutes } from './analytics/routes.js';
 
 const db = createDatabase();
+const analytics = new ClickHouseAnalytics();
 
 const fastify = Fastify({
   logger: true,
@@ -136,7 +140,10 @@ registerStripeWebhook(fastify, db, process.env.STRIPE_WEBHOOK_SECRET);
 registerGitHubWebhook(fastify, db, process.env.GITHUB_WEBHOOK_SECRET);
 
 // Register OTLP trace/metric ingest routes
-registerOtlpRoutes(fastify, db, anomalyDetector, incidentService);
+registerOtlpRoutes(fastify, db, anomalyDetector, incidentService, analytics);
+
+// Register ClickHouse analytics routes
+registerAnalyticsRoutes(fastify, analytics);
 
 // Project management endpoints
 fastify.post<{ Body: { name: string } }>('/projects', async (request, reply) => {
@@ -213,7 +220,23 @@ fastify.post<{ Body: VercelLogDrainPayload[] }>('/ingest/vercel', async (request
     let errorCount = 0;
 
     for (const log of logs) {
-      // Only process error-level logs
+      // Send ALL log levels to ClickHouse analytics
+      const logProjectId = log.deploymentId || log.source || 'unknown';
+      analytics.insertLog({
+        project_id: logProjectId,
+        log_id: crypto.randomUUID(),
+        level: log.level || 'info',
+        source: 'vercel',
+        service: log.source || 'unknown',
+        message: log.message,
+        fingerprint: computeFingerprint('vercel', log.level || 'info', log.message),
+        trace_id: '',
+        span_id: '',
+        metadata: JSON.stringify(log),
+        timestamp: new Date(log.timestamp),
+      });
+
+      // Only process error-level logs for events/incidents
       if (log.level === 'error') {
         // Find or create a project for this deployment
         const { id: projectId } = await db.getOrCreateProject(log.deploymentId || log.source);
@@ -226,6 +249,18 @@ fastify.post<{ Body: VercelLogDrainPayload[] }>('/ingest/vercel', async (request
           message: log.message,
           raw_data: log as unknown as Record<string, unknown>,
           severity: 'high',
+        });
+
+        // Dual-write to ClickHouse analytics
+        analytics.insertEvent({
+          project_id: projectId,
+          event_id: eventRow.id,
+          type: 'error',
+          source: 'vercel',
+          severity: 'high',
+          message: log.message,
+          raw_data: JSON.stringify(log),
+          timestamp: new Date(),
         });
 
         // Track usage + broadcast to SSE
@@ -499,6 +534,18 @@ fastify.post<{
         severity: error.type === 'blank_screen' || error.type === 'unhandled_error' ? 'high' : 'medium',
       });
 
+      // Dual-write to ClickHouse analytics
+      analytics.insertEvent({
+        project_id: projectId,
+        event_id: eventRow.id,
+        type: 'error',
+        source: 'browser',
+        severity: error.type === 'blank_screen' || error.type === 'unhandled_error' ? 'high' : 'medium',
+        message: eventRow.message,
+        raw_data: JSON.stringify(error),
+        timestamp: new Date(),
+      });
+
       // Run anomaly detection
       const event = {
         id: eventRow.id,
@@ -544,6 +591,9 @@ const retentionWorker = new RetentionWorker(db);
 
 const start = async () => {
   try {
+    // Initialize ClickHouse analytics (no-op if CLICKHOUSE_URL not set)
+    await analytics.init();
+
     const port = parseInt(process.env.PORT || '3000');
     await fastify.listen({ port, host: '0.0.0.0' });
 
@@ -581,6 +631,8 @@ process.on('SIGTERM', async () => {
   if (supabasePoller) {
     await supabasePoller.stop();
   }
+  await analytics.flush();
+  await analytics.close();
   await fastify.close();
   await db.close();
   process.exit(0);

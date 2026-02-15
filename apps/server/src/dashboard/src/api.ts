@@ -96,4 +96,22 @@ export const api = {
   getTrace: (traceId: string) => get<{ trace_id: string; spans: Span[] }>(`/traces/${traceId}`),
   getIncidentTraces: (id: string) => get<{ incident_id: string; spans: Span[] }>(`/incidents/${id}/traces`),
   getHealth: () => get<{ status: string; timestamp: string }>('/health'),
+
+  // Analytics (ClickHouse-powered, returns empty when not configured)
+  getEventTimeSeries: (params: Record<string, string>) => {
+    const qs = new URLSearchParams(params).toString();
+    return get<{ buckets: Array<{ bucket: string; count: number }> }>(`/analytics/timeseries?${qs}`);
+  },
+  getTopErrors: (params: Record<string, string>) => {
+    const qs = new URLSearchParams(params).toString();
+    return get<{ errors: Array<{ fingerprint: string; message: string; count: number; last_seen: string }> }>(`/analytics/errors?${qs}`);
+  },
+  getServiceBreakdown: (params: Record<string, string>) => {
+    const qs = new URLSearchParams(params).toString();
+    return get<{ services: Array<{ service: string; span_count: number; error_count: number; avg_duration_ms: number }> }>(`/analytics/services?${qs}`);
+  },
+  getEventVolume: (params: Record<string, string>) => {
+    const qs = new URLSearchParams(params).toString();
+    return get<{ events: number; spans: number; logs: number }>(`/analytics/volume?${qs}`);
+  },
 };

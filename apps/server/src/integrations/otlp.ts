@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Database } from '../db/index.js';
 import type { AnomalyDetector } from '../monitoring/AnomalyDetector.js';
 import type { IncidentService } from '../monitoring/IncidentService.js';
+import type { ClickHouseAnalytics } from '../analytics/clickhouse.js';
 
 // OTLP JSON span format (subset of fields we care about)
 interface OtlpSpan {
@@ -76,6 +77,7 @@ export async function registerOtlpRoutes(
   db: Database,
   anomalyDetector: AnomalyDetector,
   incidentService: IncidentService,
+  analytics?: ClickHouseAnalytics,
 ) {
   // POST /v1/traces — OTLP JSON trace ingest
   fastify.post<{ Body: OtlpTracePayload }>('/v1/traces', async (request, reply) => {
@@ -128,6 +130,25 @@ export async function registerOtlpRoutes(
               attributes,
               events: spanEvents,
             });
+
+            // Dual-write to ClickHouse analytics
+            if (analytics) {
+              analytics.insertSpan({
+                project_id: projectId,
+                trace_id: otlpSpan.traceId,
+                span_id: otlpSpan.spanId,
+                parent_span_id: otlpSpan.parentSpanId || '',
+                service_name: serviceName,
+                operation_name: otlpSpan.name,
+                kind: SPAN_KIND_MAP[otlpSpan.kind] || 'UNSPECIFIED',
+                start_time: new Date(startTimeMs),
+                duration_ms: durationMs,
+                status_code: statusCode,
+                status_message: statusMessage || '',
+                attributes: JSON.stringify(attributes),
+                timestamp: new Date(startTimeMs),
+              });
+            }
 
             spanCount++;
 

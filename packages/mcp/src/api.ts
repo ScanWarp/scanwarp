@@ -140,6 +140,26 @@ export class ScanWarpAPI {
     return response.data.spans || [];
   }
 
+  async getAnalytics(options: AnalyticsOptions): Promise<unknown> {
+    const endpointMap: Record<string, string> = {
+      timeseries: '/analytics/timeseries',
+      errors: '/analytics/errors',
+      services: '/analytics/services',
+      latency: '/analytics/latency',
+      volume: '/analytics/volume',
+    };
+    const endpoint = endpointMap[options.type];
+    const params: Record<string, string | number> = { project_id: options.projectId };
+    if (options.from) params.from = options.from;
+    if (options.to) params.to = options.to;
+    if (options.interval) params.interval = options.interval;
+    if (options.serviceName) params.service_name = options.serviceName;
+    if (options.limit) params.limit = options.limit;
+
+    const response = await this.client.get(endpoint, { params });
+    return response.data;
+  }
+
   async getServiceHealth(projectId: string): Promise<ServiceHealthResponse> {
     const [monitorsRes, providerRes, incidentsRes] = await Promise.all([
       this.client.get('/monitors', { params: { project_id: projectId } }),
@@ -159,4 +179,14 @@ export interface ServiceHealthResponse {
   monitors: Monitor[];
   providers: ProviderStatus[];
   incidents: Incident[];
+}
+
+export interface AnalyticsOptions {
+  projectId: string;
+  type: 'timeseries' | 'errors' | 'services' | 'latency' | 'volume';
+  from?: string;
+  to?: string;
+  interval?: string;
+  serviceName?: string;
+  limit?: number;
 }

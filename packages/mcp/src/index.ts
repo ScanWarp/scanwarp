@@ -21,6 +21,7 @@ import {
   getTraceForIncident,
   getServiceHealth,
   searchEvents,
+  getAnalytics,
 } from './tools.js';
 
 // Parse command line arguments
@@ -294,6 +295,47 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
           required: ['project_id', 'query'],
         },
       },
+      {
+        name: 'get_analytics',
+        description:
+          'Get analytics data powered by ClickHouse — event volume over time, top errors, service performance, latency percentiles. Use this for trend analysis and capacity planning.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            project_id: {
+              type: 'string',
+              description: 'Project ID',
+            },
+            type: {
+              type: 'string',
+              description: 'Type of analytics query',
+              enum: ['timeseries', 'errors', 'services', 'latency', 'volume'],
+            },
+            from: {
+              type: 'string',
+              description: 'Start time (ISO 8601). Defaults to 24h ago.',
+            },
+            to: {
+              type: 'string',
+              description: 'End time (ISO 8601). Defaults to now.',
+            },
+            interval: {
+              type: 'string',
+              description: 'Time bucket interval for timeseries (1m, 5m, 1h, 1d). Default: 1h',
+              enum: ['1m', '5m', '1h', '1d'],
+            },
+            service_name: {
+              type: 'string',
+              description: 'Filter by service name (for latency queries)',
+            },
+            limit: {
+              type: 'number',
+              description: 'Max results for errors query (default: 10)',
+            },
+          },
+          required: ['project_id', 'type'],
+        },
+      },
     ],
   };
 });
@@ -416,6 +458,30 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           limit?: number;
         };
         const result = await searchEvents(api, project_id, query, { source, limit });
+        return {
+          content: [{ type: 'text', text: result }],
+        };
+      }
+
+      case 'get_analytics': {
+        const { project_id, type, from, to, interval, service_name, limit } = args as {
+          project_id: string;
+          type: 'timeseries' | 'errors' | 'services' | 'latency' | 'volume';
+          from?: string;
+          to?: string;
+          interval?: string;
+          service_name?: string;
+          limit?: number;
+        };
+        const result = await getAnalytics(api, {
+          projectId: project_id,
+          type,
+          from,
+          to,
+          interval,
+          serviceName: service_name,
+          limit,
+        });
         return {
           content: [{ type: 'text', text: result }],
         };
