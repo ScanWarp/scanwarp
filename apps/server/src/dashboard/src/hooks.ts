@@ -1,5 +1,9 @@
 import { useState, useEffect, useCallback } from 'react';
 
+// Re-export SSE hook
+export { useSSE } from './hooks/useSSE';
+export type { SSEEvent } from './hooks/useSSE';
+
 export function useFetch<T>(fetcher: () => Promise<T>, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);

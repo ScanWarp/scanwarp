@@ -18,6 +18,8 @@ import { Settings } from './pages/Settings';
 import { Usage } from './pages/Usage';
 import { StatusPage } from './pages/StatusPage';
 import { Stack } from './pages/Stack';
+import { Alerts } from './pages/Alerts';
+import { Logs } from './pages/Logs';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -36,6 +38,8 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/incidents/:id" element={<IncidentDetail />} />
             <Route path="/traces" element={<Traces />} />
             <Route path="/traces/:traceId" element={<TraceDetail />} />
+            <Route path="/alerts" element={<Alerts />} />
+            <Route path="/logs" element={<Logs />} />
             <Route path="/onboarding" element={<Onboarding />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="/usage" element={<Usage />} />

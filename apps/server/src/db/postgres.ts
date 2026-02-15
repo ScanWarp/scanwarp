@@ -21,6 +21,8 @@ import type {
   PlanType,
   EventFilters,
   IncidentFilters,
+  AlertRuleRow,
+  AlertFiringRow,
 } from './index.js';
 import { PLAN_LIMITS } from './index.js';
 import crypto from 'crypto';
@@ -630,5 +632,97 @@ export class PostgresDatabase implements Database {
       GROUP BY source
     `;
     return rows;
+  }
+
+  // ─── Alert Rules ───
+
+  async getAlertRules(projectId: string): Promise<AlertRuleRow[]> {
+    const rows = await this.sql<AlertRuleRow[]>`
+      SELECT * FROM alert_rules WHERE project_id = ${projectId} ORDER BY created_at DESC
+    `;
+    return rows;
+  }
+
+  async getAlertRuleById(id: string): Promise<AlertRuleRow | null> {
+    const rows = await this.sql<AlertRuleRow[]>`SELECT * FROM alert_rules WHERE id = ${id}`;
+    return rows[0] || null;
+  }
+
+  async createAlertRule(params: {
+    project_id: string;
+    name: string;
+    condition_type: string;
+    threshold_count: number | null;
+    threshold_window_minutes: number | null;
+    pattern: string | null;
+    source_filter: string | null;
+    severity_filter: string | null;
+    cooldown_minutes: number;
+  }): Promise<AlertRuleRow> {
+    const id = crypto.randomUUID();
+    await this.sql`
+      INSERT INTO alert_rules (id, project_id, name, condition_type, threshold_count, threshold_window_minutes, pattern, source_filter, severity_filter, cooldown_minutes)
+      VALUES (${id}, ${params.project_id}, ${params.name}, ${params.condition_type}, ${params.threshold_count}, ${params.threshold_window_minutes}, ${params.pattern}, ${params.source_filter}, ${params.severity_filter}, ${params.cooldown_minutes})
+    `;
+    return (await this.getAlertRuleById(id))!;
+  }
+
+  async updateAlertRule(id: string, updates: Record<string, unknown>): Promise<void> {
+    const allowed = ['name', 'enabled', 'condition_type', 'threshold_count', 'threshold_window_minutes', 'pattern', 'source_filter', 'severity_filter', 'cooldown_minutes'];
+    const sets: string[] = [];
+    const values: unknown[] = [];
+
+    for (const key of allowed) {
+      if (key in updates) {
+        sets.push(`${key} = $${values.length + 1}`);
+        values.push(updates[key]);
+      }
+    }
+    if (sets.length === 0) return;
+    sets.push(`updated_at = NOW()`);
+    values.push(id);
+
+    await this.sql.unsafe(`UPDATE alert_rules SET ${sets.join(', ')} WHERE id = $${values.length}`, values as (string | number | boolean | null)[]);
+  }
+
+  async deleteAlertRule(id: string): Promise<void> {
+    await this.sql`DELETE FROM alert_rules WHERE id = ${id}`;
+  }
+
+  async updateAlertRuleTriggered(id: string): Promise<void> {
+    await this.sql`UPDATE alert_rules SET last_triggered_at = NOW(), updated_at = NOW() WHERE id = ${id}`;
+  }
+
+  async logAlertFiring(ruleId: string, eventId: string): Promise<void> {
+    await this.sql`INSERT INTO alert_firings (id, rule_id, event_id) VALUES (${crypto.randomUUID()}, ${ruleId}, ${eventId})`;
+  }
+
+  async getAlertHistory(projectId: string, limit: number): Promise<AlertFiringRow[]> {
+    const rows = await this.sql<AlertFiringRow[]>`
+      SELECT af.id, af.rule_id, ar.name as rule_name, af.event_id,
+             e.message as event_message, e.source as event_source, e.severity as event_severity,
+             af.fired_at
+      FROM alert_firings af
+      JOIN alert_rules ar ON af.rule_id = ar.id
+      LEFT JOIN events e ON af.event_id = e.id
+      WHERE ar.project_id = ${projectId}
+      ORDER BY af.fired_at DESC
+      LIMIT ${limit}
+    `;
+    return rows;
+  }
+
+  async getRecentEventCountForProject(
+    projectId: string,
+    windowMinutes: number,
+    source?: string,
+    severity?: string,
+  ): Promise<number> {
+    let conditions = `project_id = '${projectId}' AND created_at > NOW() - INTERVAL '${windowMinutes} minutes'`;
+    if (source) conditions += ` AND source = '${source}'`;
+    if (severity) conditions += ` AND severity = '${severity}'`;
+
+    const rows = await this.sql.unsafe<Array<{ count: number }>>(`SELECT COUNT(*)::int as count FROM events WHERE ${conditions}`);
+    return rows[0]?.count || 0;
   }
 }

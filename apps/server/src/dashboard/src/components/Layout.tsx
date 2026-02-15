@@ -8,7 +8,8 @@ const links = [
   { to: '/events', label: 'Activity' },
   { to: '/incidents', label: 'Issues' },
   { to: '/traces', label: 'Traces' },
-  { to: '/usage', label: 'Usage' },
+  { to: '/alerts', label: 'Alerts' },
+  { to: '/logs', label: 'Logs' },
   { to: '/settings', label: 'Settings' },
 ];
 

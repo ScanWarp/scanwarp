@@ -23,6 +23,8 @@ import { RetentionWorker } from './workers/retention.js';
 import { isCloudMode } from './auth/middleware.js';
 import { ClickHouseAnalytics } from './analytics/clickhouse.js';
 import { registerAnalyticsRoutes } from './analytics/routes.js';
+import { AlertEngine } from './alerts/engine.js';
+import { registerAlertRoutes } from './alerts/routes.js';
 
 const db = createDatabase();
 const analytics = new ClickHouseAnalytics();
@@ -89,6 +91,9 @@ const providerTracker = new ProviderStatusTracker();
 
 // Wire provider tracker into incident service for outage correlation
 incidentService.setProviderTracker(providerTracker);
+
+// Initialize alert rules engine
+const alertEngine = new AlertEngine(db, notificationManager);
 
 // Initialize optional integrations based on env vars
 let supabasePoller: SupabasePoller | null = null;
@@ -176,6 +181,9 @@ registerOtlpRoutes(fastify, db, anomalyDetector, incidentService, analytics);
 
 // Register ClickHouse analytics routes
 registerAnalyticsRoutes(fastify, analytics);
+
+// Register alert rules routes
+registerAlertRoutes(fastify, db);
 
 // Project management endpoints
 fastify.post<{ Body: { name: string } }>('/projects', async (request, reply) => {
@@ -298,6 +306,10 @@ fastify.post<{ Body: VercelLogDrainPayload[] }>('/ingest/vercel', async (request
         // Track usage + broadcast to SSE
         await db.incrementEventCount(projectId);
         broadcastEvent(eventRow);
+
+        // Evaluate alert rules
+        alertEngine.evaluate(eventRow).catch((err) =>
+          request.log.error({ err }, 'Alert evaluation failed'));
 
         // Run anomaly detection
         const event = {
@@ -577,6 +589,10 @@ fastify.post<{
         raw_data: JSON.stringify(error),
         timestamp: new Date(),
       });
+
+      // Evaluate alert rules
+      alertEngine.evaluate(eventRow).catch((err) =>
+        request.log.error({ err }, 'Alert evaluation failed'));
 
       // Run anomaly detection
       const event = {

@@ -28,10 +28,12 @@ import type {
   PlanType,
   EventFilters,
   IncidentFilters,
+  AlertRuleRow,
+  AlertFiringRow,
 } from './index.js';
 import { PLAN_LIMITS } from './index.js';
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS _meta (
@@ -203,6 +205,37 @@ CREATE INDEX IF NOT EXISTS idx_usage_counters_project_date ON usage_counters(pro
 -- Add new columns to existing projects table (safe: SQLite ignores if exists via try/catch in code)
 `;
 
+const MIGRATION_V3_SQL = `
+-- Migration v3: Alert rules engine
+CREATE TABLE IF NOT EXISTS alert_rules (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  enabled INTEGER DEFAULT 1,
+  condition_type TEXT NOT NULL DEFAULT 'any_error',
+  threshold_count INTEGER,
+  threshold_window_minutes INTEGER,
+  pattern TEXT,
+  source_filter TEXT,
+  severity_filter TEXT,
+  cooldown_minutes INTEGER NOT NULL DEFAULT 15,
+  last_triggered_at TEXT,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_alert_rules_project_id ON alert_rules(project_id);
+CREATE INDEX IF NOT EXISTS idx_alert_rules_enabled ON alert_rules(enabled);
+
+CREATE TABLE IF NOT EXISTS alert_firings (
+  id TEXT PRIMARY KEY,
+  rule_id TEXT NOT NULL REFERENCES alert_rules(id) ON DELETE CASCADE,
+  event_id TEXT,
+  fired_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_alert_firings_rule_id ON alert_firings(rule_id);
+CREATE INDEX IF NOT EXISTS idx_alert_firings_fired_at ON alert_firings(fired_at);
+`;
+
 // SQLite doesn't support IF NOT EXISTS for ALTER TABLE, so we handle column addition in code
 const MIGRATION_V2_ALTER_PROJECTS = [
   'ALTER TABLE projects ADD COLUMN organization_id TEXT REFERENCES organizations(id) ON DELETE CASCADE',
@@ -269,6 +302,7 @@ export class SqliteDatabase implements DatabaseInterface {
     if (!tableExists) {
       this.db.exec(SCHEMA_SQL);
       this.db.exec(MIGRATION_V2_SQL);
+      this.db.exec(MIGRATION_V3_SQL);
       this.db.prepare("INSERT INTO _meta (key, value) VALUES ('schema_version', ?)").run(String(SCHEMA_VERSION));
       return;
     }
@@ -283,6 +317,10 @@ export class SqliteDatabase implements DatabaseInterface {
       for (const sql of MIGRATION_V2_ALTER_PROJECTS) {
         try { this.db.exec(sql); } catch { /* column may already exist */ }
       }
+    }
+
+    if (currentVersion < 3) {
+      this.db.exec(MIGRATION_V3_SQL);
     }
 
     if (currentVersion < SCHEMA_VERSION) {
@@ -1010,5 +1048,109 @@ export class SqliteDatabase implements DatabaseInterface {
       GROUP BY source
     `).all(projectId) as Array<{ source: string; count: number; last_event_at: string }>;
     return rows;
+  }
+
+  // ─── Alert Rules ───
+
+  async getAlertRules(projectId: string): Promise<AlertRuleRow[]> {
+    return this.db.prepare(
+      'SELECT * FROM alert_rules WHERE project_id = ? ORDER BY created_at DESC'
+    ).all(projectId) as AlertRuleRow[];
+  }
+
+  async getAlertRuleById(id: string): Promise<AlertRuleRow | null> {
+    return (this.db.prepare('SELECT * FROM alert_rules WHERE id = ?').get(id) as AlertRuleRow) || null;
+  }
+
+  async createAlertRule(params: {
+    project_id: string;
+    name: string;
+    condition_type: string;
+    threshold_count: number | null;
+    threshold_window_minutes: number | null;
+    pattern: string | null;
+    source_filter: string | null;
+    severity_filter: string | null;
+    cooldown_minutes: number;
+  }): Promise<AlertRuleRow> {
+    const id = uuid();
+    const ts = now();
+    this.db.prepare(`
+      INSERT INTO alert_rules (id, project_id, name, condition_type, threshold_count, threshold_window_minutes, pattern, source_filter, severity_filter, cooldown_minutes, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, params.project_id, params.name, params.condition_type, params.threshold_count, params.threshold_window_minutes, params.pattern, params.source_filter, params.severity_filter, params.cooldown_minutes, ts, ts);
+
+    return this.getAlertRuleById(id) as Promise<AlertRuleRow>;
+  }
+
+  async updateAlertRule(id: string, updates: Record<string, unknown>): Promise<void> {
+    const allowed = ['name', 'enabled', 'condition_type', 'threshold_count', 'threshold_window_minutes', 'pattern', 'source_filter', 'severity_filter', 'cooldown_minutes'];
+    const sets: string[] = [];
+    const values: unknown[] = [];
+
+    for (const key of allowed) {
+      if (key in updates) {
+        sets.push(`${key} = ?`);
+        values.push(updates[key]);
+      }
+    }
+
+    if (sets.length === 0) return;
+
+    sets.push('updated_at = ?');
+    values.push(now());
+    values.push(id);
+
+    this.db.prepare(`UPDATE alert_rules SET ${sets.join(', ')} WHERE id = ?`).run(...values);
+  }
+
+  async deleteAlertRule(id: string): Promise<void> {
+    this.db.prepare('DELETE FROM alert_rules WHERE id = ?').run(id);
+  }
+
+  async updateAlertRuleTriggered(id: string): Promise<void> {
+    this.db.prepare('UPDATE alert_rules SET last_triggered_at = ?, updated_at = ? WHERE id = ?').run(now(), now(), id);
+  }
+
+  async logAlertFiring(ruleId: string, eventId: string): Promise<void> {
+    this.db.prepare(
+      'INSERT INTO alert_firings (id, rule_id, event_id) VALUES (?, ?, ?)'
+    ).run(uuid(), ruleId, eventId);
+  }
+
+  async getAlertHistory(projectId: string, limit: number): Promise<AlertFiringRow[]> {
+    return this.db.prepare(`
+      SELECT af.id, af.rule_id, ar.name as rule_name, af.event_id,
+             e.message as event_message, e.source as event_source, e.severity as event_severity,
+             af.fired_at
+      FROM alert_firings af
+      JOIN alert_rules ar ON af.rule_id = ar.id
+      LEFT JOIN events e ON af.event_id = e.id
+      WHERE ar.project_id = ?
+      ORDER BY af.fired_at DESC
+      LIMIT ?
+    `).all(projectId, limit) as AlertFiringRow[];
+  }
+
+  async getRecentEventCountForProject(
+    projectId: string,
+    windowMinutes: number,
+    source?: string,
+    severity?: string,
+  ): Promise<number> {
+    let sql = `SELECT COUNT(*) as count FROM events WHERE project_id = ? AND created_at > datetime('now', '-${windowMinutes} minutes')`;
+    const params: unknown[] = [projectId];
+
+    if (source) {
+      sql += ' AND source = ?';
+      params.push(source);
+    }
+    if (severity) {
+      sql += ' AND severity = ?';
+      params.push(severity);
+    }
+
+    const row = this.db.prepare(sql).get(...params) as { count: number };
+    return row.count;
   }
 }

@@ -154,3 +154,15 @@
     text-shadow: 1px 1px 0 #E8DCC8, -1px -1px 0 rgba(255,255,255,0.5);
   }
 }
+
+/* Toast slide-in animation */
+@keyframes slideIn {
+  from {
+    opacity: 0;
+    transform: translateX(100px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}

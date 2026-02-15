@@ -108,6 +108,34 @@ export interface WaitlistRow {
   created_at: Date;
 }
 
+export interface AlertRuleRow {
+  id: string;
+  project_id: string;
+  name: string;
+  enabled: number;
+  condition_type: string;
+  threshold_count: number | null;
+  threshold_window_minutes: number | null;
+  pattern: string | null;
+  source_filter: string | null;
+  severity_filter: string | null;
+  cooldown_minutes: number;
+  last_triggered_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AlertFiringRow {
+  id: string;
+  rule_id: string;
+  rule_name: string;
+  event_id: string;
+  event_message: string;
+  event_source: string;
+  event_severity: string;
+  fired_at: string;
+}
+
 // ─── Multi-tenancy row types ───
 
 export type PlanType = 'free' | 'pro' | 'team';
@@ -307,6 +335,32 @@ export interface Database {
 
   // Stack / Integration detection
   getRecentEventsBySource(projectId: string): Promise<Array<{ source: string; count: number; last_event_at: string }>>;
+
+  // Alert Rules
+  getAlertRules(projectId: string): Promise<AlertRuleRow[]>;
+  getAlertRuleById(id: string): Promise<AlertRuleRow | null>;
+  createAlertRule(params: {
+    project_id: string;
+    name: string;
+    condition_type: string;
+    threshold_count: number | null;
+    threshold_window_minutes: number | null;
+    pattern: string | null;
+    source_filter: string | null;
+    severity_filter: string | null;
+    cooldown_minutes: number;
+  }): Promise<AlertRuleRow>;
+  updateAlertRule(id: string, updates: Record<string, unknown>): Promise<void>;
+  deleteAlertRule(id: string): Promise<void>;
+  updateAlertRuleTriggered(id: string): Promise<void>;
+  logAlertFiring(ruleId: string, eventId: string): Promise<void>;
+  getAlertHistory(projectId: string, limit: number): Promise<AlertFiringRow[]>;
+  getRecentEventCountForProject(
+    projectId: string,
+    windowMinutes: number,
+    source?: string,
+    severity?: string,
+  ): Promise<number>;
 }
 
 // ─── Factory ───

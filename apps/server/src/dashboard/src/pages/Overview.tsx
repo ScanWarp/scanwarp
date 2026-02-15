@@ -1,8 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { Badge } from '../components/Badge';
-import { usePolling, timeAgo } from '../hooks';
+import { usePolling, timeAgo, useSSE } from '../hooks';
 
 /* Plain-English source names */
 const sourceLabels: Record<string, string> = {
@@ -25,6 +25,35 @@ export function Overview() {
   const incidents = usePolling(() => api.getIncidents({ status: 'open' }), 15000);
   const events = usePolling(() => api.getEvents({ limit: '50' }), 15000);
 
+  // Live event toast state
+  const [liveToasts, setLiveToasts] = useState<Array<{
+    id: string; message: string; severity: string; source: string; ts: number;
+  }>>([]);
+
+  // SSE: real-time event feed
+  const onSSEEvent = useCallback((evt: { id: string; message: string; severity: string; source: string }) => {
+    setLiveToasts((prev) => [
+      { id: evt.id, message: evt.message, severity: evt.severity, source: evt.source, ts: Date.now() },
+      ...prev.slice(0, 4), // keep max 5 toasts
+    ]);
+    // Auto-remove after 8 seconds
+    setTimeout(() => {
+      setLiveToasts((prev) => prev.filter((t) => t.id !== evt.id));
+    }, 8000);
+    // Trigger data refresh
+    events.refetch();
+  }, [events]);
+
+  const onSSEIncident = useCallback(() => {
+    incidents.refetch();
+  }, [incidents]);
+
+  const { connected: sseConnected } = useSSE({
+    projectId: 'default',
+    onEvent: onSSEEvent,
+    onIncident: onSSEIncident,
+  });
+
   const monitorList = monitors.data?.monitors ?? [];
   const incidentList = incidents.data?.incidents ?? [];
   const eventList = events.data?.events ?? [];
@@ -40,17 +69,48 @@ export function Overview() {
 
   return (
     <div className="space-y-8">
+      {/* Live event toasts */}
+      {liveToasts.length > 0 && (
+        <div className="fixed top-16 right-4 z-40 space-y-2 w-80">
+          {liveToasts.map((toast) => (
+            <div
+              key={toast.id}
+              className="card p-3 border-accent-orange animate-slide-in"
+              style={{ animation: 'slideIn 0.3s ease-out' }}
+            >
+              <div className="flex items-start gap-2">
+                <Badge label={toast.severity} />
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs truncate">{toast.message}</p>
+                  <p className="text-[10px] text-brown mt-0.5 font-mono">{friendlySource(toast.source)} &middot; just now</p>
+                </div>
+                <button
+                  onClick={() => setLiveToasts((prev) => prev.filter((t) => t.id !== toast.id))}
+                  className="text-brown text-xs hover:text-accent-orange"
+                >&times;</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Hero / Status Banner */}
       <div className={`card p-6 ${allGood ? 'border-accent-green' : 'border-accent-red'}`}>
         <h1 className="pixel-heading text-brown-darker" style={{ fontSize: 'clamp(0.8rem, 2vw, 1.1rem)' }}>
           {allGood ? 'Everything looks good.' : 'Heads up — some things need attention.'}
         </h1>
-        <p className="text-brown mt-2 text-sm">
-          {allGood
-            ? 'All your services are running smoothly. ScanWarp is keeping watch.'
-            : `ScanWarp found ${downCount > 0 ? `${downCount} service${downCount > 1 ? 's' : ''} offline` : ''}${downCount > 0 && incidentList.length > 0 ? ' and ' : ''}${incidentList.length > 0 ? `${incidentList.length} issue${incidentList.length > 1 ? 's' : ''} to look at` : ''}.`
-          }
-        </p>
+        <div className="flex items-center justify-between">
+          <p className="text-brown mt-2 text-sm">
+            {allGood
+              ? 'All your services are running smoothly. ScanWarp is keeping watch.'
+              : `ScanWarp found ${downCount > 0 ? `${downCount} service${downCount > 1 ? 's' : ''} offline` : ''}${downCount > 0 && incidentList.length > 0 ? ' and ' : ''}${incidentList.length > 0 ? `${incidentList.length} issue${incidentList.length > 1 ? 's' : ''} to look at` : ''}.`
+            }
+          </p>
+          <span className="flex items-center gap-1.5 text-[10px] font-mono text-brown shrink-0">
+            <span className={`w-1.5 h-1.5 ${sseConnected ? 'bg-accent-green animate-blink' : 'bg-sand-dark'}`} />
+            {sseConnected ? 'LIVE' : 'CONNECTING'}
+          </span>
+        </div>
       </div>
 
       {/* Stats */}

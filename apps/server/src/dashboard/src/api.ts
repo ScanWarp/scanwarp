@@ -14,6 +14,22 @@ async function post<T>(path: string, body?: unknown): Promise<T> {
   return res.json();
 }
 
+async function put<T>(path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method: 'PUT',
+    headers: body ? { 'Content-Type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+  return res.json();
+}
+
+async function del<T>(path: string): Promise<T> {
+  const res = await fetch(path, { method: 'DELETE' });
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+  return res.json();
+}
+
 // Types
 export interface Monitor {
   id: string;
@@ -120,10 +136,81 @@ export const api = {
     const qs = params ? '?' + new URLSearchParams(params).toString() : '';
     return get<StackResponse>(`/api/stack${qs}`);
   },
+
+  // Alert Rules
+  getAlertRules: (params: Record<string, string>) => {
+    const qs = new URLSearchParams(params).toString();
+    return get<{ rules: AlertRule[] }>(`/alerts/rules?${qs}`);
+  },
+  getAlertRule: (id: string) => get<{ rule: AlertRule }>(`/alerts/rules/${id}`),
+  createAlertRule: (body: Record<string, unknown>) =>
+    post<{ success: boolean; rule: AlertRule }>('/alerts/rules', body),
+  updateAlertRule: (id: string, body: Record<string, unknown>) =>
+    put<{ success: boolean; rule: AlertRule }>(`/alerts/rules/${id}`, body),
+  deleteAlertRule: (id: string) =>
+    del<{ success: boolean }>(`/alerts/rules/${id}`),
+  toggleAlertRule: (id: string, enabled: boolean) =>
+    post<{ success: boolean }>(`/alerts/rules/${id}/toggle`, { enabled }),
+  getAlertHistory: (params: Record<string, string>) => {
+    const qs = new URLSearchParams(params).toString();
+    return get<{ history: AlertFiring[] }>(`/alerts/history?${qs}`);
+  },
+
+  // Log Search
+  searchLogs: (params: Record<string, string>) => {
+    const qs = new URLSearchParams(params).toString();
+    return get<{ logs: LogEntry[] }>(`/analytics/logs/search?${qs}`);
+  },
+
+  // Latency percentiles
+  getLatencyPercentiles: (params: Record<string, string>) => {
+    const qs = new URLSearchParams(params).toString();
+    return get<{ p50: number; p90: number; p95: number; p99: number }>(`/analytics/latency?${qs}`);
+  },
 };
 
 export interface StackResponse {
   sourceActivity: Record<string, { count: number; lastEventAt: string }>;
   configured: Record<string, boolean>;
   providers: Record<string, { status: string; displayName: string }>;
+}
+
+export interface AlertRule {
+  id: string;
+  project_id: string;
+  name: string;
+  enabled: number;
+  condition_type: string;
+  threshold_count: number | null;
+  threshold_window_minutes: number | null;
+  pattern: string | null;
+  source_filter: string | null;
+  severity_filter: string | null;
+  cooldown_minutes: number;
+  last_triggered_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AlertFiring {
+  id: string;
+  rule_id: string;
+  rule_name: string;
+  event_id: string;
+  event_message: string;
+  event_source: string;
+  event_severity: string;
+  fired_at: string;
+}
+
+export interface LogEntry {
+  timestamp: string;
+  level: string;
+  source: string;
+  service: string;
+  message: string;
+  fingerprint: string;
+  trace_id: string;
+  span_id: string;
+  metadata: string;
 }
