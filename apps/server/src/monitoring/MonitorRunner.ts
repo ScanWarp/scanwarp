@@ -79,6 +79,15 @@ export class MonitorRunner {
     const newStatus = result.success ? 'up' : 'down';
     await this.db.updateMonitorStatus(monitor.id, newStatus);
 
+    // Store individual check result for uptime history
+    await this.db.insertMonitorCheck({
+      monitor_id: monitor.id,
+      status: newStatus,
+      response_time_ms: result.responseTime,
+      status_code: result.statusCode ?? null,
+      error: result.error ?? null,
+    });
+
     // Update statistics
     await this.updateStats(monitor.id, result);
 

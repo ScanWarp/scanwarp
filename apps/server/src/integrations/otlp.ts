@@ -51,8 +51,45 @@ interface OtlpTracePayload {
   resourceSpans?: OtlpResourceSpans[];
 }
 
+// OTLP JSON metric format
+interface OtlpNumberDataPoint {
+  startTimeUnixNano?: string;
+  timeUnixNano: string;
+  asInt?: string;
+  asDouble?: number;
+  attributes?: OtlpAttribute[];
+}
+
+interface OtlpHistogramDataPoint {
+  startTimeUnixNano?: string;
+  timeUnixNano: string;
+  count: string;
+  sum?: number;
+  bucketCounts?: string[];
+  explicitBounds?: number[];
+  attributes?: OtlpAttribute[];
+}
+
+interface OtlpMetric {
+  name: string;
+  description?: string;
+  unit?: string;
+  gauge?: { dataPoints: OtlpNumberDataPoint[] };
+  sum?: { dataPoints: OtlpNumberDataPoint[]; isMonotonic?: boolean; aggregationTemporality?: number };
+  histogram?: { dataPoints: OtlpHistogramDataPoint[]; aggregationTemporality?: number };
+}
+
+interface OtlpScopeMetrics {
+  metrics: OtlpMetric[];
+}
+
+interface OtlpResourceMetrics {
+  resource?: OtlpResource;
+  scopeMetrics?: OtlpScopeMetrics[];
+}
+
 interface OtlpMetricPayload {
-  resourceMetrics?: unknown[];
+  resourceMetrics?: OtlpResourceMetrics[];
 }
 
 // Map OTLP span kind enum to string
@@ -213,16 +250,104 @@ export async function registerOtlpRoutes(
     }
   });
 
-  // POST /v1/metrics — OTLP JSON metric ingest (acknowledge only for now)
+  // POST /v1/metrics — OTLP JSON metric ingest
   fastify.post<{ Body: OtlpMetricPayload }>('/v1/metrics', async (request) => {
     const projectId = request.headers['x-scanwarp-project-id'] as string | undefined;
-    const metricCount = request.body.resourceMetrics?.length ?? 0;
 
-    fastify.log.info(
-      `OTLP metrics received: ${metricCount} resource metrics for project ${projectId ?? 'unknown'}`
-    );
+    if (!projectId) {
+      return { partialSuccess: {} };
+    }
 
-    // Acknowledge — full metric storage comes later
+    const payload = request.body;
+    if (!payload.resourceMetrics || payload.resourceMetrics.length === 0) {
+      return { partialSuccess: {} };
+    }
+
+    let metricPointCount = 0;
+
+    for (const resourceMetric of payload.resourceMetrics) {
+      for (const scopeMetric of resourceMetric.scopeMetrics || []) {
+        for (const metric of scopeMetric.metrics) {
+          // Process gauge data points
+          if (metric.gauge) {
+            for (const dp of metric.gauge.dataPoints) {
+              const value = dp.asDouble ?? (dp.asInt ? Number(dp.asInt) : 0);
+              const ts = new Date(Number(BigInt(dp.timeUnixNano) / BigInt(1_000_000)));
+              const labels = flattenAttributes(dp.attributes);
+
+              if (analytics) {
+                analytics.insertMetric({
+                  project_id: projectId,
+                  metric_name: metric.name,
+                  metric_type: 'gauge',
+                  value,
+                  labels: JSON.stringify(labels),
+                  timestamp: ts,
+                });
+              }
+              metricPointCount++;
+            }
+          }
+
+          // Process sum (counter) data points
+          if (metric.sum) {
+            for (const dp of metric.sum.dataPoints) {
+              const value = dp.asDouble ?? (dp.asInt ? Number(dp.asInt) : 0);
+              const ts = new Date(Number(BigInt(dp.timeUnixNano) / BigInt(1_000_000)));
+              const labels = flattenAttributes(dp.attributes);
+
+              if (analytics) {
+                analytics.insertMetric({
+                  project_id: projectId,
+                  metric_name: metric.name,
+                  metric_type: metric.sum.isMonotonic ? 'counter' : 'sum',
+                  value,
+                  labels: JSON.stringify(labels),
+                  timestamp: ts,
+                });
+              }
+              metricPointCount++;
+            }
+          }
+
+          // Process histogram data points (store sum and count)
+          if (metric.histogram) {
+            for (const dp of metric.histogram.dataPoints) {
+              const ts = new Date(Number(BigInt(dp.timeUnixNano) / BigInt(1_000_000)));
+              const labels = flattenAttributes(dp.attributes);
+              const count = Number(dp.count);
+
+              if (analytics) {
+                // Store histogram count
+                analytics.insertMetric({
+                  project_id: projectId,
+                  metric_name: `${metric.name}.count`,
+                  metric_type: 'histogram',
+                  value: count,
+                  labels: JSON.stringify(labels),
+                  timestamp: ts,
+                });
+
+                // Store histogram sum if available
+                if (dp.sum !== undefined) {
+                  analytics.insertMetric({
+                    project_id: projectId,
+                    metric_name: `${metric.name}.sum`,
+                    metric_type: 'histogram',
+                    value: dp.sum,
+                    labels: JSON.stringify(labels),
+                    timestamp: ts,
+                  });
+                }
+              }
+              metricPointCount++;
+            }
+          }
+        }
+      }
+    }
+
+    fastify.log.info(`OTLP metrics ingested: ${metricPointCount} data points for project ${projectId}`);
     return { partialSuccess: {} };
   });
 

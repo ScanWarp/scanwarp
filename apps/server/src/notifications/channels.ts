@@ -22,10 +22,47 @@ export interface NotificationPayload {
   affectedProviders?: string[];
 }
 
+const MAX_RETRIES = 3;
+const INITIAL_BACKOFF_MS = 1000;
+
 export abstract class Channel {
   constructor(protected channel: NotificationChannel) {}
 
   abstract send(payload: NotificationPayload): Promise<void>;
+
+  /**
+   * Send with exponential backoff retry.
+   * Retries up to 3 times with delays: 1s, 2s, 4s.
+   * Only retries on network errors and 5xx status codes.
+   */
+  async sendWithRetry(payload: NotificationPayload): Promise<void> {
+    let lastError: unknown;
+
+    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+      try {
+        await this.send(payload);
+        return;
+      } catch (error) {
+        lastError = error;
+
+        // Don't retry on client errors (4xx) — those won't resolve
+        if (axios.isAxiosError(error) && error.response && error.response.status >= 400 && error.response.status < 500) {
+          throw error;
+        }
+
+        // Last attempt — don't wait, just throw
+        if (attempt === MAX_RETRIES) break;
+
+        const delay = INITIAL_BACKOFF_MS * Math.pow(2, attempt);
+        console.log(
+          `Notification retry ${attempt + 1}/${MAX_RETRIES} for ${this.channel.type} channel ${this.channel.id} in ${delay}ms`
+        );
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
+    }
+
+    throw lastError;
+  }
 
   protected getSeverityEmoji(severity: string): string {
     switch (severity) {

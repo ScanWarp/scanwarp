@@ -33,6 +33,14 @@ interface MonitorItem {
   last_checked_at: string | null;
 }
 
+interface UptimeDaySummary {
+  date: string;
+  total_checks: number;
+  up_checks: number;
+  down_checks: number;
+  avg_response_time_ms: number;
+}
+
 interface IncidentItem {
   id: string;
   status: string;
@@ -206,15 +214,54 @@ export function StatusPage() {
 }
 
 function MonitorRow({ monitor }: { monitor: MonitorItem }) {
-  // Generate a 90-day visual uptime bar.
-  // Last bar represents today — uses actual status.
-  // Historical bars use placeholder "up" (real implementation would query historical data).
+  const uptime = usePolling(async () => {
+    const res = await fetch(`/monitors/${monitor.id}/uptime?days=90`);
+    if (!res.ok) return { history: [] };
+    return res.json() as Promise<{ history: UptimeDaySummary[] }>;
+  }, 120000);
+
+  const history = uptime.data?.history ?? [];
   const days = 90;
-  const bars: Array<'up' | 'down' | 'unknown'> = Array.from({ length: days }, (_, i) =>
-    i === days - 1
-      ? monitor.status
-      : 'up'
-  );
+
+  // Build a date → summary map
+  const historyMap = new Map<string, UptimeDaySummary>();
+  for (const h of history) {
+    historyMap.set(h.date, h);
+  }
+
+  // Generate 90 days of bars using real data
+  const today = new Date();
+  const bars: Array<{ status: 'up' | 'down' | 'unknown'; uptime: number; tooltip: string }> = [];
+  for (let i = 0; i < days; i++) {
+    const d = new Date(today);
+    d.setDate(d.getDate() - (days - 1 - i));
+    const dateStr = d.toISOString().split('T')[0];
+    const summary = historyMap.get(dateStr);
+
+    if (summary) {
+      const uptimePct = summary.total_checks > 0
+        ? (summary.up_checks / summary.total_checks) * 100
+        : 100;
+      const status = summary.down_checks > 0
+        ? (uptimePct < 50 ? 'down' : 'up')
+        : 'up';
+      bars.push({
+        status: status as 'up' | 'down',
+        uptime: uptimePct,
+        tooltip: `${dateStr}: ${uptimePct.toFixed(1)}% uptime (${summary.total_checks} checks, avg ${Math.round(summary.avg_response_time_ms)}ms)`,
+      });
+    } else if (i === days - 1) {
+      // Today with no history yet — use current status
+      bars.push({ status: monitor.status, uptime: monitor.status === 'up' ? 100 : 0, tooltip: `${dateStr}: ${monitor.status}` });
+    } else {
+      bars.push({ status: 'unknown', uptime: 0, tooltip: `${dateStr}: no data` });
+    }
+  }
+
+  // Compute overall uptime percentage
+  const totalChecks = history.reduce((sum, h) => sum + h.total_checks, 0);
+  const totalUp = history.reduce((sum, h) => sum + h.up_checks, 0);
+  const overallUptime = totalChecks > 0 ? ((totalUp / totalChecks) * 100).toFixed(2) : '--';
 
   return (
     <div className="p-4">
@@ -228,6 +275,9 @@ function MonitorRow({ monitor }: { monitor: MonitorItem }) {
           <span className="text-sm font-mono">{monitor.url}</span>
         </div>
         <div className="flex items-center gap-3">
+          <span className="text-xs text-brown font-mono">
+            {overallUptime}% uptime
+          </span>
           <span className={`text-xs font-pixel uppercase ${
             monitor.status === 'up' ? 'text-accent-green' :
             monitor.status === 'down' ? 'text-accent-red' :
@@ -243,21 +293,21 @@ function MonitorRow({ monitor }: { monitor: MonitorItem }) {
         </div>
       </div>
 
-      {/* Uptime bar — 90 narrow columns */}
+      {/* Uptime bar — 90 narrow columns with real data */}
       <div className="flex gap-[1px] h-6 items-end">
-        {bars.map((status, i) => (
+        {bars.map((bar, i) => (
           <div
             key={i}
             className={`flex-1 min-w-[2px] rounded-[1px] ${
-              status === 'up' ? 'bg-accent-green' :
-              status === 'down' ? 'bg-accent-red' :
+              bar.status === 'up' ? 'bg-accent-green' :
+              bar.status === 'down' ? 'bg-accent-red' :
               'bg-sand-dark'
             }`}
             style={{
-              height: status === 'down' ? '100%' : '60%',
-              opacity: status === 'unknown' ? 0.3 : 1,
+              height: bar.status === 'down' ? '100%' : bar.status === 'unknown' ? '30%' : '60%',
+              opacity: bar.status === 'unknown' ? 0.3 : bar.uptime < 100 && bar.status === 'up' ? 0.7 : 1,
             }}
-            title={`Day ${i + 1}: ${status}`}
+            title={bar.tooltip}
           />
         ))}
       </div>

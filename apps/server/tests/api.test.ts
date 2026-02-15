@@ -60,6 +60,15 @@ function buildApp() {
     return { monitors };
   });
 
+  fastify.get<{ Params: { id: string } }>('/monitors/:id/uptime', async (request, reply) => {
+    const { id } = request.params;
+    const { days = 90 } = request.query as { days?: number };
+    const monitor = await db.getMonitorById(id);
+    if (!monitor) { reply.code(404); return { error: 'Monitor not found' }; }
+    const history = await db.getMonitorUptimeHistory(id, Number(days));
+    return { monitor_id: id, days: Number(days), history };
+  });
+
   // ── Events ──
   fastify.get('/events', async (request, reply) => {
     const query = validate(GetEventsQuery, request.query, reply);
@@ -246,6 +255,41 @@ describe('API Routes', () => {
         payload: { project_id: 'test', url: 'https://example.com', check_interval_seconds: 1 },
       });
       expect(res.statusCode).toBe(400);
+    });
+  });
+
+  // ── Monitor Uptime ──
+
+  describe('GET /monitors/:id/uptime', () => {
+    it('returns uptime history for a monitor', async () => {
+      const projRes = await app.fastify.inject({
+        method: 'POST', url: '/projects', payload: { name: 'uptime-test' },
+      });
+      const projectId = projRes.json().id;
+
+      const monRes = await app.fastify.inject({
+        method: 'POST', url: '/monitors',
+        payload: { project_id: projectId, url: 'https://example.com/health' },
+      });
+      const monitorId = monRes.json().monitor.id;
+
+      // Insert check history
+      await app.db.insertMonitorCheck({ monitor_id: monitorId, status: 'up', response_time_ms: 100, status_code: 200, error: null });
+      await app.db.insertMonitorCheck({ monitor_id: monitorId, status: 'down', response_time_ms: 5000, status_code: 500, error: 'Server Error' });
+
+      const res = await app.fastify.inject({ method: 'GET', url: `/monitors/${monitorId}/uptime?days=1` });
+      expect(res.statusCode).toBe(200);
+      const body = res.json();
+      expect(body.monitor_id).toBe(monitorId);
+      expect(body.history.length).toBe(1);
+      expect(body.history[0].total_checks).toBe(2);
+      expect(body.history[0].up_checks).toBe(1);
+      expect(body.history[0].down_checks).toBe(1);
+    });
+
+    it('returns 404 for unknown monitor', async () => {
+      const res = await app.fastify.inject({ method: 'GET', url: '/monitors/nonexistent/uptime' });
+      expect(res.statusCode).toBe(404);
     });
   });
 

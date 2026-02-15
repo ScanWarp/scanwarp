@@ -30,10 +30,11 @@ import type {
   IncidentFilters,
   AlertRuleRow,
   AlertFiringRow,
+  UptimeDaySummary,
 } from './index.js';
 import { PLAN_LIMITS } from './index.js';
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS _meta (
@@ -236,6 +237,21 @@ CREATE INDEX IF NOT EXISTS idx_alert_firings_rule_id ON alert_firings(rule_id);
 CREATE INDEX IF NOT EXISTS idx_alert_firings_fired_at ON alert_firings(fired_at);
 `;
 
+const MIGRATION_V4_SQL = `
+-- Migration v4: Monitor check history for real uptime bars
+CREATE TABLE IF NOT EXISTS monitor_checks (
+  id TEXT PRIMARY KEY,
+  monitor_id TEXT NOT NULL REFERENCES monitors(id) ON DELETE CASCADE,
+  status TEXT NOT NULL,
+  response_time_ms INTEGER NOT NULL,
+  status_code INTEGER,
+  error TEXT,
+  checked_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_monitor_checks_monitor_id ON monitor_checks(monitor_id);
+CREATE INDEX IF NOT EXISTS idx_monitor_checks_checked_at ON monitor_checks(checked_at);
+`;
+
 // SQLite doesn't support IF NOT EXISTS for ALTER TABLE, so we handle column addition in code
 const MIGRATION_V2_ALTER_PROJECTS = [
   'ALTER TABLE projects ADD COLUMN organization_id TEXT REFERENCES organizations(id) ON DELETE CASCADE',
@@ -306,6 +322,7 @@ export class SqliteDatabase implements DatabaseInterface {
         try { this.db.exec(sql); } catch { /* column may already exist */ }
       }
       this.db.exec(MIGRATION_V3_SQL);
+      this.db.exec(MIGRATION_V4_SQL);
       this.db.prepare("INSERT INTO _meta (key, value) VALUES ('schema_version', ?)").run(String(SCHEMA_VERSION));
       return;
     }
@@ -324,6 +341,10 @@ export class SqliteDatabase implements DatabaseInterface {
 
     if (currentVersion < 3) {
       this.db.exec(MIGRATION_V3_SQL);
+    }
+
+    if (currentVersion < 4) {
+      this.db.exec(MIGRATION_V4_SQL);
     }
 
     if (currentVersion < SCHEMA_VERSION) {
@@ -1075,6 +1096,38 @@ export class SqliteDatabase implements DatabaseInterface {
       WHERE project_id = ? AND created_at > datetime('now', '-24 hours')
       GROUP BY source
     `).all(projectId) as Array<{ source: string; count: number; last_event_at: string }>;
+    return rows;
+  }
+
+  // ─── Monitor Checks (uptime history) ───
+
+  async insertMonitorCheck(params: {
+    monitor_id: string;
+    status: string;
+    response_time_ms: number;
+    status_code: number | null;
+    error: string | null;
+  }): Promise<void> {
+    const id = uuid();
+    this.db.prepare(
+      'INSERT INTO monitor_checks (id, monitor_id, status, response_time_ms, status_code, error, checked_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).run(id, params.monitor_id, params.status, params.response_time_ms, params.status_code, params.error, now());
+  }
+
+  async getMonitorUptimeHistory(monitorId: string, days: number): Promise<UptimeDaySummary[]> {
+    const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+    const rows = this.db.prepare(`
+      SELECT
+        date(checked_at) as date,
+        COUNT(*) as total_checks,
+        SUM(CASE WHEN status = 'up' THEN 1 ELSE 0 END) as up_checks,
+        SUM(CASE WHEN status = 'down' THEN 1 ELSE 0 END) as down_checks,
+        AVG(response_time_ms) as avg_response_time_ms
+      FROM monitor_checks
+      WHERE monitor_id = ? AND checked_at > ?
+      GROUP BY date(checked_at)
+      ORDER BY date(checked_at) ASC
+    `).all(monitorId, cutoff) as UptimeDaySummary[];
     return rows;
   }
 

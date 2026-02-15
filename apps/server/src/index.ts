@@ -296,6 +296,21 @@ fastify.get<{ Params: { id: string } }>('/monitors/:id', async (request, reply) 
   return { monitor };
 });
 
+// Monitor uptime history (for real uptime bars)
+fastify.get<{ Params: { id: string } }>('/monitors/:id/uptime', async (request, reply) => {
+  const { id } = request.params;
+  const { days = 90 } = request.query as { days?: number };
+
+  const monitor = await db.getMonitorById(id);
+  if (!monitor) {
+    reply.code(404);
+    return { error: 'Monitor not found' };
+  }
+
+  const history = await db.getMonitorUptimeHistory(id, Number(days));
+  return { monitor_id: id, days: Number(days), history };
+});
+
 // Events endpoints
 fastify.get('/events', async (request, reply) => {
   const query = validate(GetEventsQuery, request.query, reply);

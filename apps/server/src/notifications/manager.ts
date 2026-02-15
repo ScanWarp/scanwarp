@@ -129,18 +129,18 @@ export class NotificationManager {
       incident,
     };
 
-    // Send resolution notification to all channels
+    // Send resolution notification to all channels (with retry)
     for (const channel of channels) {
       try {
         const resolutionChannel = createResolutionChannel(channel);
-        await resolutionChannel.send(payload);
+        await resolutionChannel.sendWithRetry(payload);
 
         console.log(
           `Sent resolution notification to ${channel.type} channel ${channel.id}`
         );
       } catch (error) {
         console.error(
-          `Failed to send resolution notification to channel ${channel.id}:`,
+          `Failed to send resolution notification to channel ${channel.id} (after retries):`,
           error
         );
       }
@@ -236,14 +236,14 @@ export class NotificationManager {
             if (!canSend) continue;
 
             const notificationChannel = createChannel(channel);
-            await notificationChannel.send(payload);
+            await notificationChannel.sendWithRetry(payload);
             await this.db.logNotification(channel.id, digestIncident.id);
 
             console.log(
               `Sent digest (${bucket.incidents.length} incidents) to ${channel.type} channel ${channel.id}`
             );
           } catch (error) {
-            console.error(`Failed to send digest to channel ${channel.id}:`, error);
+            console.error(`Failed to send digest to channel ${channel.id} (after retries):`, error);
           }
         }
       } catch (error) {
@@ -279,7 +279,7 @@ export class NotificationManager {
         }
 
         const notificationChannel = createChannel(channel);
-        await notificationChannel.send(payload);
+        await notificationChannel.sendWithRetry(payload);
 
         await this.db.logNotification(channel.id, incident.id);
 
@@ -288,7 +288,7 @@ export class NotificationManager {
         );
       } catch (error) {
         console.error(
-          `Failed to send notification to channel ${channel.id}:`,
+          `Failed to send notification to channel ${channel.id} (after retries):`,
           error
         );
       }

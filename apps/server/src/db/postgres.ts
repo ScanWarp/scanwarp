@@ -23,6 +23,7 @@ import type {
   IncidentFilters,
   AlertRuleRow,
   AlertFiringRow,
+  UptimeDaySummary,
 } from './index.js';
 import { PLAN_LIMITS } from './index.js';
 import crypto from 'crypto';
@@ -658,6 +659,37 @@ export class PostgresDatabase implements Database {
       FROM events
       WHERE project_id = ${projectId} AND created_at > NOW() - INTERVAL '24 hours'
       GROUP BY source
+    `;
+    return rows;
+  }
+
+  // ─── Monitor Checks (uptime history) ───
+
+  async insertMonitorCheck(params: {
+    monitor_id: string;
+    status: string;
+    response_time_ms: number;
+    status_code: number | null;
+    error: string | null;
+  }): Promise<void> {
+    await this.sql`
+      INSERT INTO monitor_checks (id, monitor_id, status, response_time_ms, status_code, error, checked_at)
+      VALUES (${crypto.randomUUID()}, ${params.monitor_id}, ${params.status}, ${params.response_time_ms}, ${params.status_code}, ${params.error}, NOW())
+    `;
+  }
+
+  async getMonitorUptimeHistory(monitorId: string, days: number): Promise<UptimeDaySummary[]> {
+    const rows = await this.sql<UptimeDaySummary[]>`
+      SELECT
+        DATE(checked_at)::text as date,
+        COUNT(*)::int as total_checks,
+        SUM(CASE WHEN status = 'up' THEN 1 ELSE 0 END)::int as up_checks,
+        SUM(CASE WHEN status = 'down' THEN 1 ELSE 0 END)::int as down_checks,
+        AVG(response_time_ms)::float as avg_response_time_ms
+      FROM monitor_checks
+      WHERE monitor_id = ${monitorId} AND checked_at > NOW() - INTERVAL '1 day' * ${days}
+      GROUP BY DATE(checked_at)
+      ORDER BY DATE(checked_at) ASC
     `;
     return rows;
   }

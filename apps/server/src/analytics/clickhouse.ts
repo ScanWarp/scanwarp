@@ -40,6 +40,15 @@ export interface AnalyticsSpan {
   timestamp: Date;
 }
 
+export interface AnalyticsMetric {
+  project_id: string;
+  metric_name: string;
+  metric_type: string;
+  value: number;
+  labels: string;
+  timestamp: Date;
+}
+
 export interface AnalyticsLog {
   project_id: string;
   log_id: string;
@@ -135,6 +144,20 @@ ORDER BY (project_id, service_name, timestamp)
 TTL timestamp + INTERVAL 90 DAY
 `;
 
+const SCHEMA_METRICS = `
+CREATE TABLE IF NOT EXISTS metrics (
+  project_id String,
+  metric_name String,
+  metric_type LowCardinality(String),
+  value Float64,
+  labels String,
+  timestamp DateTime64(3, 'UTC')
+) ENGINE = MergeTree()
+PARTITION BY toYYYYMM(timestamp)
+ORDER BY (project_id, metric_name, timestamp)
+TTL timestamp + INTERVAL 90 DAY
+`;
+
 const SCHEMA_LOGS = `
 CREATE TABLE IF NOT EXISTS logs (
   project_id String,
@@ -180,6 +203,7 @@ export class ClickHouseAnalytics {
   private enabled: boolean;
   private eventBuffer: WriteBuffer<AnalyticsEvent>;
   private spanBuffer: WriteBuffer<AnalyticsSpan>;
+  private metricBuffer: WriteBuffer<AnalyticsMetric>;
   private logBuffer: WriteBuffer<AnalyticsLog>;
   private flushTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -203,6 +227,7 @@ export class ClickHouseAnalytics {
 
     this.eventBuffer = { table: 'events', rows: [] };
     this.spanBuffer = { table: 'spans', rows: [] };
+    this.metricBuffer = { table: 'metrics', rows: [] };
     this.logBuffer = { table: 'logs', rows: [] };
   }
 
@@ -215,6 +240,7 @@ export class ClickHouseAnalytics {
     try {
       await this.client.command({ query: SCHEMA_EVENTS });
       await this.client.command({ query: SCHEMA_SPANS });
+      await this.client.command({ query: SCHEMA_METRICS });
       await this.client.command({ query: SCHEMA_LOGS });
 
       // Start periodic flush
@@ -261,6 +287,14 @@ export class ClickHouseAnalytics {
     }
   }
 
+  insertMetric(metric: AnalyticsMetric): void {
+    if (!this.enabled) return;
+    this.metricBuffer.rows.push(metric);
+    if (this.metricBuffer.rows.length >= FLUSH_BATCH_SIZE) {
+      this.flushBuffer(this.metricBuffer);
+    }
+  }
+
   insertLog(log: AnalyticsLog): void {
     if (!this.enabled) return;
     if (!log.fingerprint) {
@@ -276,6 +310,7 @@ export class ClickHouseAnalytics {
     await Promise.all([
       this.flushBuffer(this.eventBuffer),
       this.flushBuffer(this.spanBuffer),
+      this.flushBuffer(this.metricBuffer),
       this.flushBuffer(this.logBuffer),
     ]);
   }

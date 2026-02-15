@@ -108,6 +108,24 @@ export interface WaitlistRow {
   created_at: Date;
 }
 
+export interface MonitorCheckRow {
+  id: string;
+  monitor_id: string;
+  status: string;
+  response_time_ms: number;
+  status_code: number | null;
+  error: string | null;
+  checked_at: Date;
+}
+
+export interface UptimeDaySummary {
+  date: string;
+  total_checks: number;
+  up_checks: number;
+  down_checks: number;
+  avg_response_time_ms: number;
+}
+
 export interface AlertRuleRow {
   id: string;
   project_id: string;
@@ -350,6 +368,16 @@ export interface Database {
     error_count: number;
     avg_duration_ms: number;
   }>>;
+
+  // Monitor Checks (uptime history)
+  insertMonitorCheck(params: {
+    monitor_id: string;
+    status: string;
+    response_time_ms: number;
+    status_code: number | null;
+    error: string | null;
+  }): Promise<void>;
+  getMonitorUptimeHistory(monitorId: string, days: number): Promise<UptimeDaySummary[]>;
 
   // Alert Rules
   getAlertRules(projectId: string): Promise<AlertRuleRow[]>;

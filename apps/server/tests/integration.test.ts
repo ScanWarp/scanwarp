@@ -554,4 +554,20 @@ describe('Monitors', () => {
     expect(updated!.status).toBe('up');
     expect(updated!.last_checked_at).not.toBeNull();
   });
+
+  it('stores and retrieves monitor check history', async () => {
+    const monitor = await db.createMonitor(projectId, 'https://example.com/health', 60);
+
+    // Insert some checks
+    await db.insertMonitorCheck({ monitor_id: monitor.id, status: 'up', response_time_ms: 120, status_code: 200, error: null });
+    await db.insertMonitorCheck({ monitor_id: monitor.id, status: 'up', response_time_ms: 95, status_code: 200, error: null });
+    await db.insertMonitorCheck({ monitor_id: monitor.id, status: 'down', response_time_ms: 5000, status_code: 500, error: 'Internal Server Error' });
+
+    const history = await db.getMonitorUptimeHistory(monitor.id, 1);
+    expect(history.length).toBe(1); // All checks are today
+    expect(history[0].total_checks).toBe(3);
+    expect(history[0].up_checks).toBe(2);
+    expect(history[0].down_checks).toBe(1);
+    expect(history[0].avg_response_time_ms).toBeGreaterThan(0);
+  });
 });
