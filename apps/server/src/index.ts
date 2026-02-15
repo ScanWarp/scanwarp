@@ -26,6 +26,8 @@ import { registerAnalyticsRoutes } from './analytics/routes.js';
 import { AlertEngine } from './alerts/engine.js';
 import { registerAlertRoutes } from './alerts/routes.js';
 import { registerSecurityHeaders, registerRateLimiting } from './security.js';
+import { registerExportRoutes } from './export/routes.js';
+import { registerUptimeRoutes } from './uptime/report.js';
 import {
   validate,
   CreateProjectBody,
@@ -100,6 +102,16 @@ if (fs.existsSync(landingPagePath)) {
   console.log('Landing page enabled at /landing');
 }
 
+// Serve the public status page at /status (standalone HTML, no SPA required)
+const statusPagePath = path.join(__dirname, '..', 'src', 'status', 'index.html');
+if (fs.existsSync(statusPagePath)) {
+  fastify.get('/status', async (_request, reply) => {
+    reply.type('text/html');
+    return fs.readFileSync(statusPagePath, 'utf-8');
+  });
+  console.log('Public status page enabled at /status');
+}
+
 // Serve browser monitoring script
 fastify.get('/browser.js', async (_request, reply) => {
   // Look for the @scanwarp/browser package in node_modules
@@ -136,6 +148,9 @@ const providerTracker = new ProviderStatusTracker();
 
 // Wire provider tracker into incident service for outage correlation
 incidentService.setProviderTracker(providerTracker);
+
+// Wire anomaly detector into monitor runner for response time tracking
+monitorRunner.setAnomalyDetector(anomalyDetector);
 
 // Initialize alert rules engine
 const alertEngine = new AlertEngine(db, notificationManager);
@@ -242,6 +257,12 @@ registerAnalyticsRoutes(fastify, analytics);
 
 // Register alert rules routes
 registerAlertRoutes(fastify, db);
+
+// Register data export routes (CSV/JSON)
+registerExportRoutes(fastify, db);
+
+// Register uptime report / SLA routes
+registerUptimeRoutes(fastify, db);
 
 // Project management endpoints
 fastify.post('/projects', async (request, reply) => {
