@@ -1,11 +1,12 @@
 /**
- * Settings page for cloud mode.
- * Sections: Plan & Billing, Projects & API Keys, Team Members
+ * Settings page.
+ * Sections: Plan & Billing, Projects & API Keys, Notification Channels, Team Members
  */
 
 import { useState } from 'react';
 import { useAuth, useAuthHeaders } from '../contexts/AuthContext';
-import { useFetch } from '../hooks';
+import { useFetch, usePolling } from '../hooks';
+import { api } from '../api';
 
 interface ProjectWithKey {
   id: string;
@@ -70,6 +71,9 @@ export function Settings() {
           ))}
         </div>
       </section>
+
+      {/* Notification Channels */}
+      <NotificationChannelsSection headers={headers} projectId={projects.data?.projects?.[0]?.id} />
 
       {/* Team Members */}
       {isCloudMode && orgData.data && (
@@ -198,6 +202,205 @@ function LimitCard({ label, value }: { label: string; value: string }) {
       <p className="text-[10px] text-brown font-mono uppercase">{label}</p>
       <p className="text-lg font-bold text-brown-darker mt-1">{value}</p>
     </div>
+  );
+}
+
+interface NotificationChannel {
+  id: string;
+  project_id: string;
+  type: 'discord' | 'slack' | 'email';
+  webhook_url: string;
+  enabled: boolean;
+  created_at: string;
+}
+
+function NotificationChannelsSection({ headers, projectId }: {
+  headers: Record<string, string>;
+  projectId?: string;
+}) {
+  const [addType, setAddType] = useState<'discord' | 'slack' | 'email' | ''>('');
+  const [webhookUrl, setWebhookUrl] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [error, setError] = useState('');
+  const [testingId, setTestingId] = useState('');
+
+  const channels = usePolling(
+    async () => {
+      if (!projectId) return [];
+      const res = await fetch(`/notifications/channels?project_id=${projectId}`, { headers });
+      if (!res.ok) return [];
+      return res.json() as Promise<NotificationChannel[]>;
+    },
+    30000,
+    [projectId],
+  );
+
+  const channelList = Array.isArray(channels.data) ? channels.data : [];
+
+  async function handleCreate() {
+    if (!addType || !webhookUrl.trim() || !projectId) return;
+    setCreating(true);
+    setError('');
+    try {
+      const res = await fetch('/notifications/channels', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({ project_id: projectId, type: addType, webhook_url: webhookUrl }),
+      });
+      if (!res.ok) {
+        const data = await res.json();
+        setError(data.error || 'Failed to create channel');
+        return;
+      }
+      setWebhookUrl('');
+      setAddType('');
+      channels.refetch();
+    } catch {
+      setError('Failed to connect to server');
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  async function handleToggle(id: string, enabled: boolean) {
+    await fetch(`/notifications/channels/${id}/toggle`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify({ enabled: !enabled }),
+    });
+    channels.refetch();
+  }
+
+  async function handleDelete(id: string) {
+    if (!confirm('Delete this notification channel?')) return;
+    await fetch(`/notifications/channels/${id}`, {
+      method: 'DELETE',
+      headers,
+    });
+    channels.refetch();
+  }
+
+  async function handleTest(id: string) {
+    setTestingId(id);
+    try {
+      await fetch(`/notifications/channels/${id}/test`, { method: 'POST', headers });
+    } finally {
+      setTestingId('');
+    }
+  }
+
+  const typeLabels: Record<string, string> = {
+    discord: 'Discord',
+    slack: 'Slack',
+    email: 'Email',
+  };
+
+  const typePlaceholders: Record<string, string> = {
+    discord: 'https://discord.com/api/webhooks/...',
+    slack: 'https://hooks.slack.com/services/...',
+    email: 'alerts@yourteam.com',
+  };
+
+  return (
+    <section>
+      <h2 className="section-title mb-3">Notification Channels</h2>
+
+      {/* Existing channels */}
+      <div className="card divide-y divide-sand-dark">
+        {channelList.length === 0 && !addType && (
+          <div className="p-5 text-center text-brown text-sm">
+            No notification channels configured yet.
+          </div>
+        )}
+        {channelList.map((ch) => (
+          <div key={ch.id} className="p-4 flex items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <span className={`text-[0.45rem] font-pixel uppercase px-1.5 py-0.5 border ${
+                  ch.type === 'discord' ? 'border-[#5865F2] text-[#5865F2]' :
+                  ch.type === 'slack' ? 'border-[#4A154B] text-[#4A154B]' :
+                  'border-accent-orange text-accent-orange'
+                }`}>
+                  {typeLabels[ch.type]}
+                </span>
+                <span className={`w-2 h-2 rounded-full ${ch.enabled ? 'bg-accent-green' : 'bg-sand-dark'}`} />
+                <span className="text-xs text-brown font-mono">
+                  {ch.enabled ? 'Enabled' : 'Disabled'}
+                </span>
+              </div>
+              <p className="text-xs font-mono text-brown mt-1 truncate">
+                {ch.type === 'email' ? ch.webhook_url : ch.webhook_url.substring(0, 50) + '...'}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                onClick={() => handleTest(ch.id)}
+                disabled={testingId === ch.id}
+                className="text-xs font-mono text-brown hover:text-accent-orange"
+              >
+                {testingId === ch.id ? 'Sending...' : 'Test'}
+              </button>
+              <button
+                onClick={() => handleToggle(ch.id, ch.enabled)}
+                className="text-xs font-mono text-brown hover:text-accent-orange"
+              >
+                {ch.enabled ? 'Disable' : 'Enable'}
+              </button>
+              <button
+                onClick={() => handleDelete(ch.id)}
+                className="text-xs font-mono text-accent-red hover:underline"
+              >
+                Delete
+              </button>
+            </div>
+          </div>
+        ))}
+
+        {/* Add channel form */}
+        {addType ? (
+          <div className="p-4 space-y-3">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-mono text-brown-dark">
+                Add {typeLabels[addType]} channel
+              </span>
+              <button onClick={() => { setAddType(''); setError(''); }} className="text-xs text-brown hover:text-accent-orange ml-auto">
+                Cancel
+              </button>
+            </div>
+            <input
+              type={addType === 'email' ? 'email' : 'url'}
+              value={webhookUrl}
+              onChange={(e) => setWebhookUrl(e.target.value)}
+              placeholder={typePlaceholders[addType]}
+              className="w-full bg-cream border-[2px] border-brown-dark px-3 py-2 text-xs font-mono focus:outline-none focus:border-accent-orange"
+              onKeyDown={(e) => e.key === 'Enter' && handleCreate()}
+            />
+            {error && (
+              <p className="text-xs text-accent-red font-mono">{error}</p>
+            )}
+            <button
+              onClick={handleCreate}
+              disabled={creating || !webhookUrl.trim()}
+              className="btn-primary"
+            >
+              {creating ? 'Creating...' : 'Add Channel'}
+            </button>
+          </div>
+        ) : (
+          <div className="p-4 flex items-center gap-2">
+            <button onClick={() => setAddType('discord')} className="text-xs font-mono text-accent-orange hover:underline">
+              + Discord
+            </button>
+            <button onClick={() => setAddType('slack')} className="text-xs font-mono text-accent-orange hover:underline">
+              + Slack
+            </button>
+            <button onClick={() => setAddType('email')} className="text-xs font-mono text-accent-orange hover:underline">
+              + Email
+            </button>
+          </div>
+        )}
+      </div>
+    </section>
   );
 }
 
