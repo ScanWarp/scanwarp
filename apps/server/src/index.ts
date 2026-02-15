@@ -3,7 +3,7 @@ import cors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
 import path from 'path';
 import fs from 'fs';
-import type { WebhookPayload, VercelLogDrainPayload } from '@scanwarp/core';
+import type { VercelLogDrainPayload } from '@scanwarp/core';
 import { computeFingerprint } from '@scanwarp/core';
 import { createDatabase } from './db/index.js';
 import { MonitorRunner } from './monitoring/MonitorRunner.js';
@@ -26,6 +26,18 @@ import { registerAnalyticsRoutes } from './analytics/routes.js';
 import { AlertEngine } from './alerts/engine.js';
 import { registerAlertRoutes } from './alerts/routes.js';
 import { registerSecurityHeaders, registerRateLimiting } from './security.js';
+import {
+  validate,
+  CreateProjectBody,
+  CreateMonitorBody,
+  GetEventsQuery,
+  GetIncidentsQuery,
+  CreateChannelBody,
+  ToggleChannelBody,
+  WaitlistBody,
+  BrowserErrorsBody,
+  WebhookBody,
+} from './validation.js';
 
 const db = createDatabase();
 const analytics = new ClickHouseAnalytics();
@@ -36,7 +48,24 @@ const fastify = Fastify({
   trustProxy: true,       // trust X-Forwarded-For for rate limiting behind reverse proxy
 });
 
-fastify.register(cors);
+// CORS — configurable via CORS_ORIGIN env var
+// Examples: CORS_ORIGIN=https://app.scanwarp.dev
+//           CORS_ORIGIN=https://app.scanwarp.dev,https://status.scanwarp.dev
+//           (unset = allow all origins, suitable for self-hosted)
+const corsOrigin = process.env.CORS_ORIGIN;
+fastify.register(cors, {
+  origin: corsOrigin
+    ? corsOrigin.split(',').map((s) => s.trim())
+    : true, // true = reflect request origin (allow all)
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+  allowedHeaders: [
+    'Content-Type',
+    'Authorization',
+    'x-api-key',
+    'x-scanwarp-project-id',
+  ],
+});
 
 // Security headers + rate limiting
 registerSecurityHeaders(fastify);
@@ -215,11 +244,12 @@ registerAnalyticsRoutes(fastify, analytics);
 registerAlertRoutes(fastify, db);
 
 // Project management endpoints
-fastify.post<{ Body: { name: string } }>('/projects', async (request, reply) => {
-  const { name } = request.body;
+fastify.post('/projects', async (request, reply) => {
+  const body = validate(CreateProjectBody, request.body, reply);
+  if (!body) return;
 
   try {
-    const result = await db.createProject(name);
+    const result = await db.createProject(body.name);
     return { success: true, id: result.id };
   } catch (error) {
     request.log.error(error);
@@ -235,13 +265,12 @@ fastify.get('/projects', async (request) => {
 });
 
 // Monitor management endpoints
-fastify.post<{
-  Body: { project_id: string; url: string; check_interval_seconds?: number };
-}>('/monitors', async (request, reply) => {
-  const { project_id, url, check_interval_seconds = 60 } = request.body;
+fastify.post('/monitors', async (request, reply) => {
+  const body = validate(CreateMonitorBody, request.body, reply);
+  if (!body) return;
 
   try {
-    const monitor = await db.createMonitor(project_id, url, check_interval_seconds);
+    const monitor = await db.createMonitor(body.project_id, body.url, body.check_interval_seconds);
     return { success: true, monitor };
   } catch (error) {
     request.log.error(error);
@@ -268,16 +297,11 @@ fastify.get<{ Params: { id: string } }>('/monitors/:id', async (request, reply) 
 });
 
 // Events endpoints
-fastify.get('/events', async (request) => {
-  const { monitor_id, project_id, type, source, limit = 100 } = request.query as {
-    monitor_id?: string;
-    project_id?: string;
-    type?: string;
-    source?: string;
-    limit?: number;
-  };
+fastify.get('/events', async (request, reply) => {
+  const query = validate(GetEventsQuery, request.query, reply);
+  if (!query) return;
 
-  const events = await db.getEvents({ monitor_id, project_id, type, source, limit });
+  const events = await db.getEvents(query);
   return { events };
 });
 
@@ -381,11 +405,12 @@ fastify.post<{ Body: VercelLogDrainPayload[] }>('/ingest/vercel', async (request
 });
 
 // Legacy webhook endpoint
-fastify.post<{ Body: WebhookPayload }>('/webhook', async (request, reply) => {
-  const { event, service, data, timestamp } = request.body;
+fastify.post('/webhook', async (request, reply) => {
+  const body = validate(WebhookBody, request.body, reply);
+  if (!body) return;
 
   try {
-    await db.insertWebhookEvent(event, service, data, timestamp);
+    await db.insertWebhookEvent(body.event, body.service, body.data, body.timestamp);
 
     return { success: true, message: 'Webhook received' };
   } catch (error) {
@@ -396,14 +421,11 @@ fastify.post<{ Body: WebhookPayload }>('/webhook', async (request, reply) => {
 });
 
 // Incident management endpoints
-fastify.get('/incidents', async (request) => {
-  const { project_id, status, limit = 50 } = request.query as {
-    project_id?: string;
-    status?: string;
-    limit?: number;
-  };
+fastify.get('/incidents', async (request, reply) => {
+  const query = validate(GetIncidentsQuery, request.query, reply);
+  if (!query) return;
 
-  const incidents = await db.getIncidents({ project_id, status, limit });
+  const incidents = await db.getIncidents(query);
   return { incidents };
 });
 
@@ -440,16 +462,15 @@ fastify.post<{ Params: { id: string } }>('/incidents/:id/resolve', async (reques
 });
 
 // Notification channel management endpoints
-fastify.post<{
-  Body: { project_id: string; type: 'discord' | 'slack'; webhook_url: string };
-}>('/channels', async (request, reply) => {
-  const { project_id, type, webhook_url } = request.body;
+fastify.post('/channels', async (request, reply) => {
+  const body = validate(CreateChannelBody, request.body, reply);
+  if (!body) return;
 
   try {
     const channel = await notificationManager.createChannel(
-      project_id,
-      type,
-      webhook_url
+      body.project_id,
+      body.type,
+      body.webhook_url
     );
     return { success: true, channel };
   } catch (error) {
@@ -487,15 +508,16 @@ fastify.delete<{ Params: { id: string } }>('/channels/:id', async (request, repl
   }
 });
 
-fastify.post<{ Params: { id: string }; Body: { enabled: boolean } }>(
+fastify.post<{ Params: { id: string } }>(
   '/channels/:id/toggle',
   async (request, reply) => {
     const { id } = request.params;
-    const { enabled } = request.body;
+    const body = validate(ToggleChannelBody, request.body, reply);
+    if (!body) return;
 
     try {
-      await notificationManager.toggleChannel(id, enabled);
-      return { success: true, message: `Channel ${enabled ? 'enabled' : 'disabled'}` };
+      await notificationManager.toggleChannel(id, body.enabled);
+      return { success: true, message: `Channel ${body.enabled ? 'enabled' : 'disabled'}` };
     } catch (error) {
       request.log.error(error);
       reply.code(500);
@@ -521,14 +543,11 @@ fastify.post<{ Params: { id: string } }>('/channels/:id/test', async (request, r
 
 // Submit email to waitlist
 fastify.post('/waitlist', async (request, reply) => {
-  const { email } = request.body as { email: string };
-
-  if (!email || !email.includes('@')) {
-    return reply.code(400).send({ error: 'Valid email required' });
-  }
+  const body = validate(WaitlistBody, request.body, reply);
+  if (!body) return;
 
   try {
-    await db.addToWaitlist(email);
+    await db.addToWaitlist(body.email);
 
     return { success: true, message: 'Added to waitlist' };
   } catch (err) {
@@ -564,34 +583,17 @@ fastify.get('/waitlist', async (request, reply) => {
 });
 
 // Browser error tracking endpoint
-fastify.post<{
-  Headers: { 'x-scanwarp-project-id': string };
-  Body: {
-    errors: Array<{
-      type: string;
-      message: string;
-      stack?: string;
-      timestamp: number;
-      url: string;
-      userAgent: string;
-      filename?: string;
-      lineno?: number;
-      colno?: number;
-      sessionId: string;
-    }>;
-  };
-}>('/api/browser-errors', async (request, reply) => {
-  const projectId = request.headers['x-scanwarp-project-id'];
+fastify.post('/api/browser-errors', async (request, reply) => {
+  const projectId = (request.headers as Record<string, string>)['x-scanwarp-project-id'];
 
   if (!projectId) {
     return reply.code(400).send({ error: 'Missing x-scanwarp-project-id header' });
   }
 
-  const { errors } = request.body;
+  const body = validate(BrowserErrorsBody, request.body, reply);
+  if (!body) return;
 
-  if (!errors || !Array.isArray(errors)) {
-    return reply.code(400).send({ error: 'Missing or invalid errors array' });
-  }
+  const { errors } = body;
 
   try {
     let createdCount = 0;

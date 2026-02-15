@@ -6,6 +6,12 @@
 
 import type { FastifyInstance } from 'fastify';
 import type { Database } from '../db/index.js';
+import {
+  validate,
+  CreateAlertRuleBody,
+  UpdateAlertRuleBody,
+  GetAlertHistoryQuery,
+} from '../validation.js';
 
 export function registerAlertRoutes(fastify: FastifyInstance, db: Database) {
   // List all alert rules for a project
@@ -28,47 +34,21 @@ export function registerAlertRoutes(fastify: FastifyInstance, db: Database) {
   });
 
   // Create a new alert rule
-  fastify.post<{
-    Body: {
-      project_id: string;
-      name: string;
-      condition_type: 'threshold' | 'pattern' | 'any_error';
-      threshold_count?: number;
-      threshold_window_minutes?: number;
-      pattern?: string;
-      source_filter?: string;
-      severity_filter?: string;
-      cooldown_minutes?: number;
-    };
-  }>('/alerts/rules', async (request, reply) => {
-    const {
-      project_id,
-      name,
-      condition_type,
-      threshold_count,
-      threshold_window_minutes,
-      pattern,
-      source_filter,
-      severity_filter,
-      cooldown_minutes = 15,
-    } = request.body;
-
-    if (!project_id || !name || !condition_type) {
-      reply.code(400);
-      return { error: 'project_id, name, and condition_type are required' };
-    }
+  fastify.post('/alerts/rules', async (request, reply) => {
+    const body = validate(CreateAlertRuleBody, request.body, reply);
+    if (!body) return;
 
     try {
       const rule = await db.createAlertRule({
-        project_id,
-        name,
-        condition_type,
-        threshold_count: threshold_count ?? null,
-        threshold_window_minutes: threshold_window_minutes ?? null,
-        pattern: pattern ?? null,
-        source_filter: source_filter ?? null,
-        severity_filter: severity_filter ?? null,
-        cooldown_minutes,
+        project_id: body.project_id,
+        name: body.name,
+        condition_type: body.condition_type,
+        threshold_count: body.threshold_count ?? null,
+        threshold_window_minutes: body.threshold_window_minutes ?? null,
+        pattern: body.pattern ?? null,
+        source_filter: body.source_filter ?? null,
+        severity_filter: body.severity_filter ?? null,
+        cooldown_minutes: body.cooldown_minutes,
       });
       return { success: true, rule };
     } catch (error) {
@@ -79,22 +59,12 @@ export function registerAlertRoutes(fastify: FastifyInstance, db: Database) {
   });
 
   // Update an alert rule
-  fastify.put<{
-    Params: { id: string };
-    Body: {
-      name?: string;
-      enabled?: boolean;
-      condition_type?: string;
-      threshold_count?: number | null;
-      threshold_window_minutes?: number | null;
-      pattern?: string | null;
-      source_filter?: string | null;
-      severity_filter?: string | null;
-      cooldown_minutes?: number;
-    };
-  }>('/alerts/rules/:id', async (request, reply) => {
+  fastify.put<{ Params: { id: string } }>('/alerts/rules/:id', async (request, reply) => {
+    const body = validate(UpdateAlertRuleBody, request.body, reply);
+    if (!body) return;
+
     try {
-      await db.updateAlertRule(request.params.id, request.body);
+      await db.updateAlertRule(request.params.id, body);
       const updated = await db.getAlertRuleById(request.params.id);
       return { success: true, rule: updated };
     } catch (error) {
@@ -117,11 +87,14 @@ export function registerAlertRoutes(fastify: FastifyInstance, db: Database) {
   });
 
   // Toggle an alert rule on/off
-  fastify.post<{ Params: { id: string }; Body: { enabled: boolean } }>(
+  fastify.post<{ Params: { id: string } }>(
     '/alerts/rules/:id/toggle',
     async (request, reply) => {
+      const body = validate(UpdateAlertRuleBody, request.body, reply);
+      if (!body) return;
+
       try {
-        await db.updateAlertRule(request.params.id, { enabled: request.body.enabled });
+        await db.updateAlertRule(request.params.id, { enabled: body.enabled });
         return { success: true };
       } catch (error) {
         request.log.error(error);
@@ -132,11 +105,13 @@ export function registerAlertRoutes(fastify: FastifyInstance, db: Database) {
   );
 
   // Get alert firing history for a project
-  fastify.get('/alerts/history', async (request) => {
-    const { project_id, limit = '50' } = request.query as { project_id?: string; limit?: string };
-    if (!project_id) return { history: [] };
+  fastify.get('/alerts/history', async (request, reply) => {
+    const query = validate(GetAlertHistoryQuery, request.query, reply);
+    if (!query) return;
 
-    const history = await db.getAlertHistory(project_id, parseInt(limit));
+    if (!query.project_id) return { history: [] };
+
+    const history = await db.getAlertHistory(query.project_id, query.limit);
     return { history };
   });
 }

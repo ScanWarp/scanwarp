@@ -89,7 +89,42 @@ Your AI tool sees what broke and how to fix it — without you leaving your edit
 
 ## Dashboard
 
-Built-in web UI: Overview, Monitors, Events, Incidents (with AI diagnosis), and Traces (with waterfall visualization and bottleneck highlighting).
+Built-in web UI with retro pixel-art design:
+
+| Page | What it shows |
+|------|--------------|
+| **Overview** | Health summary, recent errors, event timeline |
+| **Stack** | Integration status for every connected service |
+| **Health** | Uptime monitors with response time graphs |
+| **Activity** | Real-time event stream (SSE-powered) |
+| **Issues** | AI-diagnosed incidents with fix prompts |
+| **Traces** | OpenTelemetry waterfall with bottleneck highlighting |
+| **Map** | Interactive service dependency graph |
+| **Alerts** | Alert rules management and firing history |
+| **Logs** | Structured log search (ClickHouse-powered) |
+| **Settings** | Notification channels, API keys, project config |
+| **Status** | Public status page with uptime bars and incident timeline |
+
+## Notifications
+
+Get alerted when things break — with the AI diagnosis included.
+
+| Channel | Setup |
+|---------|-------|
+| **Discord** | Paste your webhook URL in Settings |
+| **Slack** | Paste your webhook URL in Settings |
+| **Email** | Set `RESEND_API_KEY` and add recipient emails |
+
+Smart delivery: critical incidents fire immediately, warnings are delayed 5 minutes (cancelled if auto-resolved), info-level events are batched into 15-minute digests.
+
+## Security
+
+- **Security headers** — CSP, X-Frame-Options, HSTS, XSS protection, Permissions-Policy
+- **Rate limiting** — 120 req/min per IP with `X-RateLimit-*` headers
+- **Input validation** — Zod schemas on every API endpoint
+- **Webhook verification** — HMAC-SHA256 for Stripe and GitHub
+- **CORS** — Configurable origin whitelist via `CORS_ORIGIN` env var
+- **Auth** — JWT via Supabase (cloud mode) or no-auth (self-hosted)
 
 ## Reference
 
@@ -101,15 +136,19 @@ Built-in web UI: Overview, Monitors, Events, Incidents (with AI diagnosis), and 
 | `scanwarp init` | Connect a production app to your ScanWarp server |
 | `scanwarp server` | Self-host the server with SQLite |
 | `scanwarp status` | Check monitor health and active incidents |
-| `scanwarp events` | Stream events (`--follow`, `--type`, `--source`) |
+| `scanwarp logs` | Stream events (`--follow`, `--type`, `--source`) |
+| `scanwarp connect` | Interactive integration connector |
+| `scanwarp deploy-check` | Pre/post-deploy health validation |
+| `scanwarp incidents` | View and manage incidents |
 
 **Packages:**
 
 | Package | Description |
 |---------|-------------|
-| `packages/cli` | CLI tool |
+| `packages/cli` | CLI tool (9 commands) |
 | `packages/core` | AI diagnoser, event correlator, shared types |
 | `packages/instrument` | Zero-config OpenTelemetry auto-instrumentation |
+| `packages/browser` | Browser error monitoring SDK |
 | `packages/mcp` | MCP server for Cursor and Claude Code |
 | `apps/server` | Fastify server: API, dashboard, monitoring engine |
 
@@ -123,8 +162,38 @@ Built-in web UI: Overview, Monitors, Events, Incidents (with AI diagnosis), and 
 | `STRIPE_WEBHOOK_SECRET` | Stripe webhook verification |
 | `GITHUB_WEBHOOK_SECRET` | GitHub webhook verification |
 | `SUPABASE_PROJECT_REF` | Supabase project reference |
+| `SUPABASE_URL` | Enables cloud mode (auth + billing) |
+| `RESEND_API_KEY` | Email notifications via Resend |
+| `CORS_ORIGIN` | Allowed origins (comma-separated, unset = allow all) |
+| `CLICKHOUSE_URL` | Optional analytics backend |
 | `SCANWARP_SERVER` | Server URL for instrumentation |
 | `SCANWARP_PROJECT_ID` | Project identifier |
+
+**Docker:**
+
+```bash
+# Self-hosted with SQLite (zero external deps)
+docker compose -f docker-compose.selfhost.yml up -d
+
+# Production with Postgres
+docker compose up -d
+```
+
+**Development:**
+
+```bash
+pnpm install
+pnpm build
+pnpm test            # 60+ tests (DB integration + HTTP API)
+pnpm dev             # Watch mode
+```
+
+## Docs
+
+- [API Reference](docs/api.md)
+- [MCP Integration](docs/mcp.md)
+- [Notifications](docs/notifications.md)
+- [Self-Hosting](docs/self-hosting.md)
 
 ## Community
 

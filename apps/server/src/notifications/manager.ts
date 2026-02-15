@@ -341,14 +341,14 @@ export class NotificationManager {
   // API methods for channel management
   async createChannel(
     projectId: string,
-    type: 'discord' | 'slack',
+    type: 'discord' | 'slack' | 'email',
     webhookUrl: string
   ): Promise<NotificationChannel> {
     const row = await this.db.createChannel(projectId, type, webhookUrl);
     return {
       id: row.id,
       project_id: row.project_id,
-      type: row.type as 'discord' | 'slack',
+      type: row.type as 'discord' | 'slack' | 'email',
       webhook_url: row.webhook_url,
       enabled: row.enabled,
       created_at: row.created_at,
