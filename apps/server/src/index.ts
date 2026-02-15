@@ -25,6 +25,7 @@ import { ClickHouseAnalytics } from './analytics/clickhouse.js';
 import { registerAnalyticsRoutes } from './analytics/routes.js';
 import { AlertEngine } from './alerts/engine.js';
 import { registerAlertRoutes } from './alerts/routes.js';
+import { registerSecurityHeaders, registerRateLimiting } from './security.js';
 
 const db = createDatabase();
 const analytics = new ClickHouseAnalytics();
@@ -32,9 +33,14 @@ const analytics = new ClickHouseAnalytics();
 const fastify = Fastify({
   logger: true,
   bodyLimit: 1048576 * 5, // 5MB for webhooks
+  trustProxy: true,       // trust X-Forwarded-For for rate limiting behind reverse proxy
 });
 
 fastify.register(cors);
+
+// Security headers + rate limiting
+registerSecurityHeaders(fastify);
+const rateLimiter = registerRateLimiting(fastify);
 
 // Serve the dashboard SPA if the built files exist
 const dashboardDir = path.join(__dirname, 'dashboard');
@@ -699,6 +705,8 @@ process.on('SIGTERM', async () => {
   await statusChecker.stop();
   await providerTracker.stop();
   await retentionWorker.stop();
+  notificationManager.stop();
+  rateLimiter.stop();
   if (supabasePoller) {
     await supabasePoller.stop();
   }

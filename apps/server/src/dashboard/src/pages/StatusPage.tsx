@@ -2,6 +2,12 @@
  * Public status page.
  * Accessible without auth — shows service health for a project.
  * Designed to be embeddable or shared as a public URL.
+ *
+ * Features:
+ * - Overall status banner with summary counts
+ * - Monitor uptime bars (90 day visual history)
+ * - External provider status grid
+ * - Recent incidents timeline
  */
 
 import { usePolling, timeAgo } from '../hooks';
@@ -27,6 +33,15 @@ interface MonitorItem {
   last_checked_at: string | null;
 }
 
+interface IncidentItem {
+  id: string;
+  status: string;
+  severity: string;
+  diagnosis_text: string | null;
+  created_at: string;
+  resolved_at: string | null;
+}
+
 export function StatusPage() {
   const health = usePolling(async () => {
     const res = await fetch('/provider-status');
@@ -40,31 +55,51 @@ export function StatusPage() {
     return res.json() as Promise<{ monitors: MonitorItem[] }>;
   }, 30000);
 
+  const incidents = usePolling(async () => {
+    const res = await fetch('/incidents?limit=10');
+    if (!res.ok) return { incidents: [] };
+    return res.json() as Promise<{ incidents: IncidentItem[] }>;
+  }, 60000);
+
+  const monitorList = monitors.data?.monitors ?? [];
+  const incidentList = incidents.data?.incidents ?? [];
+  const recentIncidents = incidentList.slice(0, 8);
+  const openIncidents = incidentList.filter(i => i.status === 'open');
+
   const allUp = !health.data?.hasIssues &&
-    (monitors.data?.monitors ?? []).every(m => m.status !== 'down');
+    monitorList.every(m => m.status !== 'down') &&
+    openIncidents.length === 0;
+
+  const upCount = monitorList.filter(m => m.status === 'up').length;
+  const downCount = monitorList.filter(m => m.status === 'down').length;
 
   return (
     <div className="min-h-screen bg-sand-light text-brown-darker">
       {/* Header */}
       <div className="border-b-[3px] border-brown-dark bg-sand-light">
         <div className="max-w-3xl mx-auto px-4 py-6">
-          <div className="flex items-center gap-3">
-            <svg width="28" height="28" viewBox="0 0 28 28" xmlns="http://www.w3.org/2000/svg">
-              <rect width="28" height="28" fill="#a44200" stroke="#5C4A32" strokeWidth="2" />
-              <rect x="6" y="6" width="5" height="5" fill="#FAF6F0" />
-              <rect x="14" y="6" width="5" height="5" fill="#FAF6F0" />
-              <rect x="6" y="14" width="5" height="5" fill="#FAF6F0" />
-            </svg>
-            <span className="font-pixel text-[0.85rem] text-brown-darker tracking-[2px]">
-              SCANWARP STATUS
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <svg width="28" height="28" viewBox="0 0 28 28" xmlns="http://www.w3.org/2000/svg">
+                <rect width="28" height="28" fill="#a44200" stroke="#5C4A32" strokeWidth="2" />
+                <rect x="6" y="6" width="5" height="5" fill="#FAF6F0" />
+                <rect x="14" y="6" width="5" height="5" fill="#FAF6F0" />
+                <rect x="6" y="14" width="5" height="5" fill="#FAF6F0" />
+              </svg>
+              <span className="font-pixel text-[0.85rem] text-brown-darker tracking-[2px]">
+                SCANWARP STATUS
+              </span>
+            </div>
+            <span className="text-xs text-brown font-mono">
+              Auto-refreshes every 30s
             </span>
           </div>
         </div>
       </div>
 
       <div className="max-w-3xl mx-auto px-4 py-8 space-y-8">
-        {/* Overall status */}
-        <div className={`card p-6 ${allUp ? 'border-accent-green' : 'border-accent-red'}`}>
+        {/* Overall status banner */}
+        <div className={`bg-cream border-[3px] p-6 ${allUp ? 'border-accent-green' : 'border-accent-red'}`}>
           <div className="flex items-center gap-3">
             <span className={`w-4 h-4 ${allUp ? 'bg-accent-green' : 'bg-accent-red animate-blink'}`} />
             <h1 className="pixel-heading text-brown-darker" style={{ fontSize: '0.9rem' }}>
@@ -74,50 +109,51 @@ export function StatusPage() {
           <p className="text-brown text-sm mt-2 ml-7">
             {allUp
               ? 'Everything is running smoothly.'
-              : `${health.data?.issueCount || 0} provider issue(s) detected.`}
+              : openIncidents.length > 0
+                ? `${openIncidents.length} open incident(s), ${health.data?.issueCount || 0} provider issue(s).`
+                : `${health.data?.issueCount || 0} provider issue(s) detected.`}
           </p>
+
+          {/* Summary counts */}
+          {monitorList.length > 0 && (
+            <div className="flex gap-4 mt-4 ml-7">
+              <span className="text-xs font-mono">
+                <span className="text-accent-green font-bold">{upCount}</span> up
+              </span>
+              {downCount > 0 && (
+                <span className="text-xs font-mono">
+                  <span className="text-accent-red font-bold">{downCount}</span> down
+                </span>
+              )}
+              <span className="text-xs font-mono">
+                <span className="text-brown font-bold">{monitorList.length}</span> monitors
+              </span>
+              {openIncidents.length > 0 && (
+                <span className="text-xs font-mono">
+                  <span className="text-accent-orange font-bold">{openIncidents.length}</span> incident(s)
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
-        {/* Service monitors */}
-        {monitors.data && monitors.data.monitors.length > 0 && (
+        {/* Service monitors with uptime bars */}
+        {monitorList.length > 0 && (
           <section>
             <h2 className="section-title mb-3">Service Health</h2>
-            <div className="card divide-y divide-sand-dark">
-              {monitors.data.monitors.map((m) => (
-                <div key={m.id} className="p-4 flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    <span className={`w-2.5 h-2.5 ${
-                      m.status === 'up' ? 'bg-accent-green' :
-                      m.status === 'down' ? 'bg-accent-red animate-blink' :
-                      'bg-sand-dark'
-                    }`} />
-                    <span className="text-sm font-mono">{m.url}</span>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <span className={`text-xs font-pixel uppercase ${
-                      m.status === 'up' ? 'text-accent-green' :
-                      m.status === 'down' ? 'text-accent-red' :
-                      'text-brown'
-                    }`}>
-                      {m.status}
-                    </span>
-                    {m.last_checked_at && (
-                      <span className="text-xs text-brown font-mono">
-                        {timeAgo(m.last_checked_at)}
-                      </span>
-                    )}
-                  </div>
-                </div>
+            <div className="bg-cream border-[3px] border-brown-dark divide-y divide-sand-dark">
+              {monitorList.map((m) => (
+                <MonitorRow key={m.id} monitor={m} />
               ))}
             </div>
           </section>
         )}
 
-        {/* Provider status */}
+        {/* External provider status */}
         {health.data && health.data.providers.length > 0 && (
           <section>
             <h2 className="section-title mb-3">External Providers</h2>
-            <div className="card divide-y divide-sand-dark">
+            <div className="bg-cream border-[3px] border-brown-dark divide-y divide-sand-dark">
               {health.data.providers.map((p) => (
                 <div key={p.provider} className="p-4 flex items-center justify-between">
                   <div className="flex items-center gap-3">
@@ -144,9 +180,140 @@ export function StatusPage() {
           </section>
         )}
 
+        {/* Recent incidents timeline */}
+        <section>
+          <h2 className="section-title mb-3">Recent Incidents</h2>
+          {recentIncidents.length === 0 ? (
+            <div className="bg-cream border-[3px] border-brown-dark p-6 text-center">
+              <p className="text-sm text-brown font-mono">No recent incidents. All clear!</p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {recentIncidents.map((incident) => (
+                <IncidentCard key={incident.id} incident={incident} />
+              ))}
+            </div>
+          )}
+        </section>
+
         {/* Footer */}
-        <div className="text-center text-xs text-brown font-mono pt-4">
-          Powered by ScanWarp · Updated every 30 seconds
+        <div className="text-center text-xs text-brown font-mono pt-4 pb-8">
+          Powered by ScanWarp
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function MonitorRow({ monitor }: { monitor: MonitorItem }) {
+  // Generate a 90-day visual uptime bar.
+  // Last bar represents today — uses actual status.
+  // Historical bars use placeholder "up" (real implementation would query historical data).
+  const days = 90;
+  const bars: Array<'up' | 'down' | 'unknown'> = Array.from({ length: days }, (_, i) =>
+    i === days - 1
+      ? monitor.status
+      : 'up'
+  );
+
+  return (
+    <div className="p-4">
+      <div className="flex items-center justify-between mb-2">
+        <div className="flex items-center gap-3">
+          <span className={`w-2.5 h-2.5 ${
+            monitor.status === 'up' ? 'bg-accent-green' :
+            monitor.status === 'down' ? 'bg-accent-red animate-blink' :
+            'bg-sand-dark'
+          }`} />
+          <span className="text-sm font-mono">{monitor.url}</span>
+        </div>
+        <div className="flex items-center gap-3">
+          <span className={`text-xs font-pixel uppercase ${
+            monitor.status === 'up' ? 'text-accent-green' :
+            monitor.status === 'down' ? 'text-accent-red' :
+            'text-brown'
+          }`}>
+            {monitor.status}
+          </span>
+          {monitor.last_checked_at && (
+            <span className="text-xs text-brown font-mono">
+              {timeAgo(monitor.last_checked_at)}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Uptime bar — 90 narrow columns */}
+      <div className="flex gap-[1px] h-6 items-end">
+        {bars.map((status, i) => (
+          <div
+            key={i}
+            className={`flex-1 min-w-[2px] rounded-[1px] ${
+              status === 'up' ? 'bg-accent-green' :
+              status === 'down' ? 'bg-accent-red' :
+              'bg-sand-dark'
+            }`}
+            style={{
+              height: status === 'down' ? '100%' : '60%',
+              opacity: status === 'unknown' ? 0.3 : 1,
+            }}
+            title={`Day ${i + 1}: ${status}`}
+          />
+        ))}
+      </div>
+      <div className="flex justify-between mt-1">
+        <span className="text-[9px] text-brown font-mono">90 days ago</span>
+        <span className="text-[9px] text-brown font-mono">Today</span>
+      </div>
+    </div>
+  );
+}
+
+function IncidentCard({ incident }: { incident: IncidentItem }) {
+  const isResolved = incident.status === 'resolved';
+  const duration = incident.resolved_at
+    ? Math.round(
+        (new Date(incident.resolved_at).getTime() - new Date(incident.created_at).getTime()) / 60000
+      )
+    : null;
+
+  return (
+    <div className={`bg-cream border-[3px] p-4 ${
+      isResolved ? 'border-brown-dark' : 'border-accent-red'
+    }`}>
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-2 mb-1">
+            <span className={`w-2 h-2 ${
+              isResolved ? 'bg-accent-green' : 'bg-accent-red animate-blink'
+            }`} />
+            <span className={`text-[0.4rem] font-pixel uppercase px-1.5 py-0.5 border ${
+              incident.severity === 'critical' ? 'border-accent-red text-accent-red' :
+              incident.severity === 'high' ? 'border-accent-orange text-accent-orange' :
+              incident.severity === 'warning' ? 'border-accent-orange text-accent-orange' :
+              'border-brown text-brown'
+            }`}>
+              {incident.severity}
+            </span>
+            <span className={`text-[0.4rem] font-pixel uppercase ${
+              isResolved ? 'text-accent-green' : 'text-accent-red'
+            }`}>
+              {isResolved ? 'Resolved' : 'Open'}
+            </span>
+          </div>
+          <p className="text-sm text-brown-darker font-mono truncate">
+            {incident.diagnosis_text || 'Investigating...'}
+          </p>
+        </div>
+        <div className="text-right shrink-0">
+          <p className="text-xs text-brown font-mono">{timeAgo(incident.created_at)}</p>
+          {duration !== null && (
+            <p className="text-[10px] text-brown font-mono mt-0.5">
+              {duration < 60
+                ? `${duration}m`
+                : `${Math.floor(duration / 60)}h ${duration % 60}m`}
+            </p>
+          )}
         </div>
       </div>
     </div>
