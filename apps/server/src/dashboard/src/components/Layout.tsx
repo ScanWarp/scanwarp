@@ -1,4 +1,5 @@
 import { NavLink, Outlet } from 'react-router-dom';
+import { useAuth } from '../contexts/AuthContext';
 
 const links = [
   { to: '/', label: 'Home' },
@@ -6,9 +7,13 @@ const links = [
   { to: '/events', label: 'Activity' },
   { to: '/incidents', label: 'Issues' },
   { to: '/traces', label: 'Traces' },
+  { to: '/usage', label: 'Usage' },
+  { to: '/settings', label: 'Settings' },
 ];
 
 export function Layout() {
+  const { isCloudMode, organization, user, signOut } = useAuth();
+
   return (
     <div className="min-h-screen bg-sand-light text-brown-darker">
       <nav className="border-b-[3px] border-brown-dark bg-sand-light sticky top-0 z-50">
@@ -37,10 +42,31 @@ export function Layout() {
             ))}
           </div>
 
-          {/* Status indicator */}
-          <div className="ml-auto flex items-center gap-2">
+          {/* Right side: plan badge + user */}
+          <div className="ml-auto flex items-center gap-3">
+            {isCloudMode && organization && (
+              <span className={`
+                text-[0.5rem] font-pixel uppercase px-2 py-1 border-[2px]
+                ${organization.plan === 'team' ? 'border-accent-blue text-accent-blue' :
+                  organization.plan === 'pro' ? 'border-accent-orange text-accent-orange' :
+                  'border-brown text-brown'}
+              `}>
+                {organization.plan}
+              </span>
+            )}
+
             <span className="w-2 h-2 bg-accent-green animate-blink" />
             <span className="text-xs text-brown font-mono hidden md:inline">SCANNING</span>
+
+            {isCloudMode && user && (
+              <button
+                onClick={() => signOut()}
+                className="text-xs text-brown font-mono hover:text-accent-orange ml-2"
+                title={user.email}
+              >
+                Sign Out
+              </button>
+            )}
           </div>
         </div>
       </nav>

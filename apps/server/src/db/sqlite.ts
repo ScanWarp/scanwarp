@@ -22,11 +22,16 @@ import type {
   ProviderStatusRow,
   NotificationChannelRow,
   WaitlistRow,
+  OrganizationRow,
+  UserRow,
+  UsageCounterRow,
+  PlanType,
   EventFilters,
   IncidentFilters,
 } from './index.js';
+import { PLAN_LIMITS } from './index.js';
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS _meta (
@@ -154,8 +159,64 @@ CREATE TABLE IF NOT EXISTS webhook_events (
 );
 `;
 
+const MIGRATION_V2_SQL = `
+-- Migration v2: Multi-tenancy (organizations, users, API keys, plans)
+
+CREATE TABLE IF NOT EXISTS organizations (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  owner_user_id TEXT,
+  plan TEXT NOT NULL DEFAULT 'free',
+  stripe_customer_id TEXT,
+  stripe_subscription_id TEXT,
+  max_projects INTEGER NOT NULL DEFAULT 1,
+  max_events_per_day INTEGER NOT NULL DEFAULT 10000,
+  retention_days INTEGER NOT NULL DEFAULT 1,
+  max_seats INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_organizations_owner ON organizations(owner_user_id);
+CREATE INDEX IF NOT EXISTS idx_organizations_stripe ON organizations(stripe_customer_id);
+
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  organization_id TEXT REFERENCES organizations(id) ON DELETE SET NULL,
+  role TEXT NOT NULL DEFAULT 'owner',
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+CREATE INDEX IF NOT EXISTS idx_users_organization ON users(organization_id);
+
+CREATE TABLE IF NOT EXISTS usage_counters (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  date TEXT NOT NULL,
+  event_count INTEGER NOT NULL DEFAULT 0,
+  span_count INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(project_id, date)
+);
+CREATE INDEX IF NOT EXISTS idx_usage_counters_project_date ON usage_counters(project_id, date);
+
+-- Add new columns to existing projects table (safe: SQLite ignores if exists via try/catch in code)
+`;
+
+// SQLite doesn't support IF NOT EXISTS for ALTER TABLE, so we handle column addition in code
+const MIGRATION_V2_ALTER_PROJECTS = [
+  'ALTER TABLE projects ADD COLUMN organization_id TEXT REFERENCES organizations(id) ON DELETE CASCADE',
+  'ALTER TABLE projects ADD COLUMN api_key TEXT',
+  'ALTER TABLE projects ADD COLUMN url TEXT',
+  'ALTER TABLE projects ADD COLUMN description TEXT',
+];
+
 function uuid(): string {
   return crypto.randomUUID();
+}
+
+function generateApiKey(): string {
+  return 'sw_' + crypto.randomBytes(28).toString('hex');
 }
 
 function now(): string {
@@ -207,6 +268,7 @@ export class SqliteDatabase implements DatabaseInterface {
 
     if (!tableExists) {
       this.db.exec(SCHEMA_SQL);
+      this.db.exec(MIGRATION_V2_SQL);
       this.db.prepare("INSERT INTO _meta (key, value) VALUES ('schema_version', ?)").run(String(SCHEMA_VERSION));
       return;
     }
@@ -215,8 +277,15 @@ export class SqliteDatabase implements DatabaseInterface {
     const row = meta.get() as { value: string } | undefined;
     const currentVersion = row ? parseInt(row.value) : 0;
 
+    if (currentVersion < 2) {
+      this.db.exec(MIGRATION_V2_SQL);
+      // Add columns to projects (ignore errors if columns already exist)
+      for (const sql of MIGRATION_V2_ALTER_PROJECTS) {
+        try { this.db.exec(sql); } catch { /* column may already exist */ }
+      }
+    }
+
     if (currentVersion < SCHEMA_VERSION) {
-      // Future migrations go here
       this.db.prepare("UPDATE _meta SET value = ? WHERE key = 'schema_version'").run(String(SCHEMA_VERSION));
     }
   }
@@ -231,7 +300,39 @@ export class SqliteDatabase implements DatabaseInterface {
     return {
       id: row.id as string,
       name: row.name as string,
+      organization_id: (row.organization_id as string) || null,
+      api_key: (row.api_key as string) || null,
+      url: (row.url as string) || null,
+      description: (row.description as string) || null,
       created_at: parseDate(row.created_at as string) || new Date(),
+    };
+  }
+
+  private toOrganizationRow(row: Record<string, unknown>): OrganizationRow {
+    return {
+      id: row.id as string,
+      name: row.name as string,
+      owner_user_id: (row.owner_user_id as string) || null,
+      plan: (row.plan as PlanType) || 'free',
+      stripe_customer_id: (row.stripe_customer_id as string) || null,
+      stripe_subscription_id: (row.stripe_subscription_id as string) || null,
+      max_projects: (row.max_projects as number) || 1,
+      max_events_per_day: (row.max_events_per_day as number) || 10000,
+      retention_days: (row.retention_days as number) || 1,
+      max_seats: (row.max_seats as number) || 1,
+      created_at: parseDate(row.created_at as string) || new Date(),
+      updated_at: parseDate(row.updated_at as string) || new Date(),
+    };
+  }
+
+  private toUserRow(row: Record<string, unknown>): UserRow {
+    return {
+      id: row.id as string,
+      email: row.email as string,
+      organization_id: (row.organization_id as string) || null,
+      role: (row.role as 'owner' | 'admin' | 'member') || 'member',
+      created_at: parseDate(row.created_at as string) || new Date(),
+      updated_at: parseDate(row.updated_at as string) || new Date(),
     };
   }
 
@@ -310,10 +411,13 @@ export class SqliteDatabase implements DatabaseInterface {
 
   // ─── Projects ───
 
-  async createProject(name: string): Promise<{ id: string }> {
+  async createProject(name: string, organizationId?: string): Promise<{ id: string; api_key?: string }> {
     const id = uuid();
-    this.db.prepare('INSERT INTO projects (id, name) VALUES (?, ?)').run(id, name);
-    return { id };
+    const apiKey = organizationId ? generateApiKey() : undefined;
+    this.db.prepare(
+      'INSERT INTO projects (id, name, organization_id, api_key) VALUES (?, ?, ?, ?)'
+    ).run(id, name, organizationId || null, apiKey || null);
+    return { id, api_key: apiKey };
   }
 
   async getProjects(name?: string): Promise<ProjectRow[]> {
@@ -723,6 +827,154 @@ export class SqliteDatabase implements DatabaseInterface {
       `SELECT type, source, message, created_at FROM events WHERE id IN (${placeholders}) ORDER BY created_at DESC LIMIT 10`
     ).all(...eventIds) as Array<{ type: string; source: string; message: string; created_at: string }>;
     return rows.map(r => ({ ...r, created_at: parseDate(r.created_at) || new Date() }));
+  }
+
+  // ─── Organizations ───
+
+  async createOrganization(params: { name: string; owner_user_id?: string; plan?: PlanType }): Promise<OrganizationRow> {
+    const id = uuid();
+    const plan = params.plan || 'free';
+    const limits = PLAN_LIMITS[plan];
+    const ts = now();
+    this.db.prepare(
+      `INSERT INTO organizations (id, name, owner_user_id, plan, max_projects, max_events_per_day, retention_days, max_seats, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, params.name, params.owner_user_id || null, plan,
+      limits.max_projects, limits.max_events_per_day, limits.retention_days, limits.max_seats, ts, ts);
+    const row = this.db.prepare('SELECT * FROM organizations WHERE id = ?').get(id) as Record<string, unknown>;
+    return this.toOrganizationRow(row);
+  }
+
+  async getOrganization(id: string): Promise<OrganizationRow | null> {
+    const row = this.db.prepare('SELECT * FROM organizations WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return row ? this.toOrganizationRow(row) : null;
+  }
+
+  async getOrganizationByOwnerId(userId: string): Promise<OrganizationRow | null> {
+    const row = this.db.prepare('SELECT * FROM organizations WHERE owner_user_id = ?').get(userId) as Record<string, unknown> | undefined;
+    return row ? this.toOrganizationRow(row) : null;
+  }
+
+  async getOrganizationByStripeCustomerId(customerId: string): Promise<OrganizationRow | null> {
+    const row = this.db.prepare('SELECT * FROM organizations WHERE stripe_customer_id = ?').get(customerId) as Record<string, unknown> | undefined;
+    return row ? this.toOrganizationRow(row) : null;
+  }
+
+  async updateOrganizationPlan(id: string, plan: PlanType): Promise<void> {
+    const limits = PLAN_LIMITS[plan];
+    this.db.prepare(
+      `UPDATE organizations SET plan = ?, max_projects = ?, max_events_per_day = ?,
+       retention_days = ?, max_seats = ?, updated_at = ? WHERE id = ?`
+    ).run(plan, limits.max_projects, limits.max_events_per_day, limits.retention_days, limits.max_seats, now(), id);
+  }
+
+  async updateOrganizationStripe(id: string, stripeCustomerId: string, stripeSubscriptionId: string | null): Promise<void> {
+    this.db.prepare(
+      'UPDATE organizations SET stripe_customer_id = ?, stripe_subscription_id = ?, updated_at = ? WHERE id = ?'
+    ).run(stripeCustomerId, stripeSubscriptionId, now(), id);
+  }
+
+  // ─── Users ───
+
+  async createUser(params: { id: string; email: string; organization_id: string; role?: 'owner' | 'admin' | 'member' }): Promise<UserRow> {
+    const ts = now();
+    this.db.prepare(
+      'INSERT INTO users (id, email, organization_id, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(params.id, params.email, params.organization_id, params.role || 'owner', ts, ts);
+    const row = this.db.prepare('SELECT * FROM users WHERE id = ?').get(params.id) as Record<string, unknown>;
+    return this.toUserRow(row);
+  }
+
+  async getUser(id: string): Promise<UserRow | null> {
+    const row = this.db.prepare('SELECT * FROM users WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return row ? this.toUserRow(row) : null;
+  }
+
+  async getUserByEmail(email: string): Promise<UserRow | null> {
+    const row = this.db.prepare('SELECT * FROM users WHERE email = ?').get(email) as Record<string, unknown> | undefined;
+    return row ? this.toUserRow(row) : null;
+  }
+
+  async getOrganizationMembers(organizationId: string): Promise<UserRow[]> {
+    const rows = this.db.prepare('SELECT * FROM users WHERE organization_id = ? ORDER BY created_at ASC').all(organizationId) as Record<string, unknown>[];
+    return rows.map(r => this.toUserRow(r));
+  }
+
+  // ─── Projects (extended) ───
+
+  async getProjectsByOrganization(organizationId: string): Promise<ProjectRow[]> {
+    const rows = this.db.prepare('SELECT * FROM projects WHERE organization_id = ? ORDER BY created_at DESC').all(organizationId) as Record<string, unknown>[];
+    return rows.map(r => this.toProjectRow(r));
+  }
+
+  async getProjectByApiKey(apiKey: string): Promise<ProjectRow | null> {
+    const row = this.db.prepare('SELECT * FROM projects WHERE api_key = ?').get(apiKey) as Record<string, unknown> | undefined;
+    return row ? this.toProjectRow(row) : null;
+  }
+
+  async regenerateApiKey(projectId: string): Promise<string> {
+    const newKey = generateApiKey();
+    this.db.prepare('UPDATE projects SET api_key = ? WHERE id = ?').run(newKey, projectId);
+    return newKey;
+  }
+
+  // ─── Usage Tracking ───
+
+  async incrementEventCount(projectId: string): Promise<number> {
+    const today = new Date().toISOString().split('T')[0];
+    this.db.prepare(
+      `INSERT INTO usage_counters (id, project_id, date, event_count, span_count)
+       VALUES (?, ?, ?, 1, 0)
+       ON CONFLICT (project_id, date) DO UPDATE SET event_count = event_count + 1`
+    ).run(uuid(), projectId, today);
+    const row = this.db.prepare(
+      'SELECT event_count FROM usage_counters WHERE project_id = ? AND date = ?'
+    ).get(projectId, today) as { event_count: number } | undefined;
+    return row?.event_count || 1;
+  }
+
+  async incrementSpanCount(projectId: string): Promise<number> {
+    const today = new Date().toISOString().split('T')[0];
+    this.db.prepare(
+      `INSERT INTO usage_counters (id, project_id, date, event_count, span_count)
+       VALUES (?, ?, ?, 0, 1)
+       ON CONFLICT (project_id, date) DO UPDATE SET span_count = span_count + 1`
+    ).run(uuid(), projectId, today);
+    const row = this.db.prepare(
+      'SELECT span_count FROM usage_counters WHERE project_id = ? AND date = ?'
+    ).get(projectId, today) as { span_count: number } | undefined;
+    return row?.span_count || 1;
+  }
+
+  async getDailyUsage(projectId: string): Promise<UsageCounterRow | null> {
+    const today = new Date().toISOString().split('T')[0];
+    const row = this.db.prepare(
+      'SELECT * FROM usage_counters WHERE project_id = ? AND date = ?'
+    ).get(projectId, today) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      id: row.id as string,
+      project_id: row.project_id as string,
+      date: row.date as string,
+      event_count: row.event_count as number,
+      span_count: row.span_count as number,
+    };
+  }
+
+  async deleteEventsOlderThan(projectId: string, retentionDays: number): Promise<number> {
+    const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000).toISOString();
+    const result = this.db.prepare(
+      'DELETE FROM events WHERE project_id = ? AND created_at < ?'
+    ).run(projectId, cutoff);
+    return result.changes;
+  }
+
+  async deleteSpansOlderThan(projectId: string, retentionDays: number): Promise<number> {
+    const cutoffMs = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
+    const result = this.db.prepare(
+      'DELETE FROM spans WHERE project_id = ? AND start_time < ?'
+    ).run(projectId, cutoffMs);
+    return result.changes;
   }
 
   // ─── Legacy Webhooks ───

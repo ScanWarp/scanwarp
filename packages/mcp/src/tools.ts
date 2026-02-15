@@ -523,6 +523,113 @@ export async function getTraceForIncident(
   }
 }
 
+export async function getServiceHealth(
+  api: ScanWarpAPI,
+  projectId: string
+): Promise<string> {
+  try {
+    const health = await api.getServiceHealth(projectId);
+
+    let output = `Service Health for project ${projectId.substring(0, 8)}...\n`;
+    output += `${'─'.repeat(50)}\n\n`;
+
+    // Monitors
+    const upMonitors = health.monitors.filter(m => m.status === 'up');
+    const downMonitors = health.monitors.filter(m => m.status === 'down');
+
+    output += `MONITORS (${health.monitors.length} total):\n`;
+    if (downMonitors.length > 0) {
+      output += `  ✗ ${downMonitors.length} DOWN:\n`;
+      for (const m of downMonitors) {
+        output += `    • ${m.url}\n`;
+      }
+    }
+    if (upMonitors.length > 0) {
+      output += `  ✓ ${upMonitors.length} UP\n`;
+    }
+    if (health.monitors.length === 0) {
+      output += `  No monitors configured.\n`;
+    }
+    output += '\n';
+
+    // Providers
+    output += `EXTERNAL PROVIDERS:\n`;
+    if (health.providers.length === 0) {
+      output += `  No provider status data available.\n`;
+    }
+    for (const p of health.providers) {
+      const icon = p.status === 'operational' ? '✓' : p.status === 'degraded' ? '⚠' : '✗';
+      output += `  ${icon} ${p.provider}: ${p.status}\n`;
+    }
+    output += '\n';
+
+    // Active incidents
+    output += `ACTIVE INCIDENTS: ${health.incidents.length}\n`;
+    if (health.incidents.length > 0) {
+      const bySeverity: Record<string, number> = {};
+      for (const inc of health.incidents) {
+        bySeverity[inc.severity] = (bySeverity[inc.severity] || 0) + 1;
+      }
+      for (const [sev, count] of Object.entries(bySeverity)) {
+        output += `  ${sev}: ${count}\n`;
+      }
+      output += `\nUse get_incidents or get_incident_detail for details.\n`;
+    } else {
+      output += `  No active incidents.\n`;
+    }
+
+    return output;
+  } catch (error) {
+    if (error instanceof Error) {
+      return `❌ Error fetching service health: ${error.message}`;
+    }
+    return `❌ Error fetching service health`;
+  }
+}
+
+export async function searchEvents(
+  api: ScanWarpAPI,
+  projectId: string,
+  query: string,
+  options: { source?: string; limit?: number } = {}
+): Promise<string> {
+  try {
+    const events = await api.getEvents({
+      projectId,
+      source: options.source,
+      limit: options.limit || 20,
+    });
+
+    // Client-side search filter (the API may not support full-text search yet)
+    const queryLower = query.toLowerCase();
+    const filtered = events.filter(e =>
+      e.message.toLowerCase().includes(queryLower) ||
+      e.source.toLowerCase().includes(queryLower) ||
+      e.type.toLowerCase().includes(queryLower)
+    );
+
+    if (filtered.length === 0) {
+      return `No events matching "${query}" found.`;
+    }
+
+    let output = `Found ${filtered.length} event${filtered.length !== 1 ? 's' : ''} matching "${query}":\n\n`;
+
+    for (const event of filtered) {
+      const timeSince = formatTimeSince(event.created_at);
+      output += `[${event.source}] ${event.type} — ${timeSince}\n`;
+      output += `  ${event.message}\n`;
+      output += `  Severity: ${event.severity}\n\n`;
+    }
+
+    return output;
+  } catch (error) {
+    if (error instanceof Error) {
+      return `❌ Error searching events: ${error.message}`;
+    }
+    return `❌ Error searching events`;
+  }
+}
+
 // ─── Trace formatting helpers ───
 
 function formatSpanLabel(span: SpanRow): string {

@@ -139,4 +139,24 @@ export class ScanWarpAPI {
     const response = await this.client.get(`/incidents/${incidentId}/traces`);
     return response.data.spans || [];
   }
+
+  async getServiceHealth(projectId: string): Promise<ServiceHealthResponse> {
+    const [monitorsRes, providerRes, incidentsRes] = await Promise.all([
+      this.client.get('/monitors', { params: { project_id: projectId } }),
+      this.client.get('/provider-status').catch(() => ({ data: { providers: [] } })),
+      this.client.get('/incidents', { params: { project_id: projectId, status: 'open', limit: 100 } }),
+    ]);
+
+    return {
+      monitors: monitorsRes.data.monitors || [],
+      providers: providerRes.data.providers || [],
+      incidents: incidentsRes.data.incidents || [],
+    };
+  }
+}
+
+export interface ServiceHealthResponse {
+  monitors: Monitor[];
+  providers: ProviderStatus[];
+  incidents: Incident[];
 }

@@ -16,6 +16,10 @@ import { SqliteDatabase } from './sqlite.js';
 export interface ProjectRow {
   id: string;
   name: string;
+  organization_id: string | null;
+  api_key: string | null;
+  url: string | null;
+  description: string | null;
   created_at: Date;
 }
 
@@ -104,6 +108,55 @@ export interface WaitlistRow {
   created_at: Date;
 }
 
+// ─── Multi-tenancy row types ───
+
+export type PlanType = 'free' | 'pro' | 'team';
+
+export interface OrganizationRow {
+  id: string;
+  name: string;
+  owner_user_id: string | null;
+  plan: PlanType;
+  stripe_customer_id: string | null;
+  stripe_subscription_id: string | null;
+  max_projects: number;
+  max_events_per_day: number;
+  retention_days: number;
+  max_seats: number;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export interface UserRow {
+  id: string;
+  email: string;
+  organization_id: string | null;
+  role: 'owner' | 'admin' | 'member';
+  created_at: Date;
+  updated_at: Date;
+}
+
+export interface UsageCounterRow {
+  id: string;
+  project_id: string;
+  date: string;
+  event_count: number;
+  span_count: number;
+}
+
+export const PLAN_LIMITS: Record<PlanType, {
+  max_projects: number;
+  max_events_per_day: number;
+  retention_days: number;
+  max_seats: number;
+  check_interval_seconds: number;
+  channels: string[];
+}> = {
+  free: { max_projects: 1, max_events_per_day: 10_000, retention_days: 1, max_seats: 1, check_interval_seconds: 60, channels: ['email'] },
+  pro: { max_projects: 5, max_events_per_day: 100_000, retention_days: 30, max_seats: 1, check_interval_seconds: 30, channels: ['email', 'discord', 'slack'] },
+  team: { max_projects: 20, max_events_per_day: 1_000_000, retention_days: 90, max_seats: 3, check_interval_seconds: 30, channels: ['email', 'discord', 'slack', 'sms'] },
+};
+
 export interface EventFilters {
   monitor_id?: string;
   project_id?: string;
@@ -124,10 +177,34 @@ export interface Database {
   // Connection
   close(): Promise<void>;
 
-  // Projects
-  createProject(name: string): Promise<{ id: string }>;
+  // Organizations
+  createOrganization(params: { name: string; owner_user_id?: string; plan?: PlanType }): Promise<OrganizationRow>;
+  getOrganization(id: string): Promise<OrganizationRow | null>;
+  getOrganizationByOwnerId(userId: string): Promise<OrganizationRow | null>;
+  getOrganizationByStripeCustomerId(customerId: string): Promise<OrganizationRow | null>;
+  updateOrganizationPlan(id: string, plan: PlanType): Promise<void>;
+  updateOrganizationStripe(id: string, stripeCustomerId: string, stripeSubscriptionId: string | null): Promise<void>;
+
+  // Users
+  createUser(params: { id: string; email: string; organization_id: string; role?: 'owner' | 'admin' | 'member' }): Promise<UserRow>;
+  getUser(id: string): Promise<UserRow | null>;
+  getUserByEmail(email: string): Promise<UserRow | null>;
+  getOrganizationMembers(organizationId: string): Promise<UserRow[]>;
+
+  // Projects (extended)
+  createProject(name: string, organizationId?: string): Promise<{ id: string; api_key?: string }>;
   getProjects(name?: string): Promise<ProjectRow[]>;
+  getProjectsByOrganization(organizationId: string): Promise<ProjectRow[]>;
+  getProjectByApiKey(apiKey: string): Promise<ProjectRow | null>;
   getOrCreateProject(name: string): Promise<{ id: string }>;
+  regenerateApiKey(projectId: string): Promise<string>;
+
+  // Usage Tracking
+  incrementEventCount(projectId: string): Promise<number>;
+  incrementSpanCount(projectId: string): Promise<number>;
+  getDailyUsage(projectId: string): Promise<UsageCounterRow | null>;
+  deleteEventsOlderThan(projectId: string, retentionDays: number): Promise<number>;
+  deleteSpansOlderThan(projectId: string, retentionDays: number): Promise<number>;
 
   // Monitors
   createMonitor(projectId: string, url: string, checkIntervalSeconds: number): Promise<MonitorRow>;

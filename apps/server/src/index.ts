@@ -15,6 +15,11 @@ import { registerGitHubWebhook } from './integrations/github.js';
 import { registerOtlpRoutes } from './integrations/otlp.js';
 import { NotificationManager } from './notifications/manager.js';
 import { ProviderStatusTracker } from './providers/status.js';
+import { registerAuthRoutes } from './auth/routes.js';
+import { registerBillingRoutes } from './billing/routes.js';
+import { registerSSERoutes, broadcastEvent } from './sse/events.js';
+import { RetentionWorker } from './workers/retention.js';
+import { isCloudMode } from './auth/middleware.js';
 
 const db = createDatabase();
 
@@ -115,6 +120,17 @@ fastify.get('/provider-status', async () => {
   };
 });
 
+// Register cloud platform routes (auth, billing, SSE)
+registerAuthRoutes(fastify, db);
+registerBillingRoutes(fastify, db);
+registerSSERoutes(fastify, db);
+
+if (isCloudMode()) {
+  console.log('Cloud mode enabled (SUPABASE_URL configured)');
+} else {
+  console.log('Self-hosted mode (no auth)');
+}
+
 // Register provider webhooks
 registerStripeWebhook(fastify, db, process.env.STRIPE_WEBHOOK_SECRET);
 registerGitHubWebhook(fastify, db, process.env.GITHUB_WEBHOOK_SECRET);
@@ -211,6 +227,10 @@ fastify.post<{ Body: VercelLogDrainPayload[] }>('/ingest/vercel', async (request
           raw_data: log as unknown as Record<string, unknown>,
           severity: 'high',
         });
+
+        // Track usage + broadcast to SSE
+        await db.incrementEventCount(projectId);
+        broadcastEvent(eventRow);
 
         // Run anomaly detection
         const event = {
@@ -519,6 +539,9 @@ fastify.post<{
   }
 });
 
+// Initialize retention worker
+const retentionWorker = new RetentionWorker(db);
+
 const start = async () => {
   try {
     const port = parseInt(process.env.PORT || '3000');
@@ -532,6 +555,9 @@ const start = async () => {
 
     // Start the in-memory provider status tracker (for incident correlation)
     await providerTracker.start();
+
+    // Start data retention worker
+    await retentionWorker.start();
 
     // Start optional integrations
     if (supabasePoller) {
@@ -551,6 +577,7 @@ process.on('SIGTERM', async () => {
   await monitorRunner.stop();
   await statusChecker.stop();
   await providerTracker.stop();
+  await retentionWorker.stop();
   if (supabasePoller) {
     await supabasePoller.stop();
   }

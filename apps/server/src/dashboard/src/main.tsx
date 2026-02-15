@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import './index.css';
+import { AuthProvider } from './contexts/AuthContext';
 import { Layout } from './components/Layout';
 import { Overview } from './pages/Overview';
 import { Monitors } from './pages/Monitors';
@@ -11,22 +12,34 @@ import { Incidents } from './pages/Incidents';
 import { IncidentDetail } from './pages/IncidentDetail';
 import { Traces } from './pages/Traces';
 import { TraceDetail } from './pages/TraceDetail';
+import { Login } from './pages/Login';
+import { Onboarding } from './pages/Onboarding';
+import { Settings } from './pages/Settings';
+import { Usage } from './pages/Usage';
+import { StatusPage } from './pages/StatusPage';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <BrowserRouter>
-      <Routes>
-        <Route element={<Layout />}>
-          <Route path="/" element={<Overview />} />
-          <Route path="/monitors" element={<Monitors />} />
-          <Route path="/monitors/:id" element={<MonitorDetail />} />
-          <Route path="/events" element={<Events />} />
-          <Route path="/incidents" element={<Incidents />} />
-          <Route path="/incidents/:id" element={<IncidentDetail />} />
-          <Route path="/traces" element={<Traces />} />
-          <Route path="/traces/:traceId" element={<TraceDetail />} />
-        </Route>
-      </Routes>
-    </BrowserRouter>
+    <AuthProvider>
+      <BrowserRouter>
+        <Routes>
+          <Route path="/login" element={<Login />} />
+          <Route path="/status" element={<StatusPage />} />
+          <Route element={<Layout />}>
+            <Route path="/" element={<Overview />} />
+            <Route path="/monitors" element={<Monitors />} />
+            <Route path="/monitors/:id" element={<MonitorDetail />} />
+            <Route path="/events" element={<Events />} />
+            <Route path="/incidents" element={<Incidents />} />
+            <Route path="/incidents/:id" element={<IncidentDetail />} />
+            <Route path="/traces" element={<Traces />} />
+            <Route path="/traces/:traceId" element={<TraceDetail />} />
+            <Route path="/onboarding" element={<Onboarding />} />
+            <Route path="/settings" element={<Settings />} />
+            <Route path="/usage" element={<Usage />} />
+          </Route>
+        </Routes>
+      </BrowserRouter>
+    </AuthProvider>
   </StrictMode>,
 );

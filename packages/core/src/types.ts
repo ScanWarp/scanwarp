@@ -126,6 +126,52 @@ export interface ProviderEvent {
   raw_data: Record<string, unknown>;
 }
 
+// Log ingestion types
+export type LogSource = 'vercel' | 'supabase' | 'app' | 'browser' | 'otel';
+export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
+
+export interface LogEntry {
+  id: string;
+  project_id: string;
+  timestamp: Date;
+  level: LogLevel;
+  source: LogSource;
+  service?: string;
+  message: string;
+  metadata?: Record<string, unknown>;
+  trace_id?: string;
+  span_id?: string;
+  fingerprint: string;
+  created_at: Date;
+}
+
+export interface LogFilters {
+  project_id?: string;
+  level?: LogLevel | LogLevel[];
+  source?: LogSource | LogSource[];
+  service?: string;
+  search?: string;
+  trace_id?: string;
+  fingerprint?: string;
+  from?: Date;
+  to?: Date;
+  limit?: number;
+  offset?: number;
+}
+
+export interface TimelineEntry {
+  id: string;
+  type: 'event' | 'log' | 'trace';
+  timestamp: Date;
+  source: string;
+  service?: string;
+  level?: string;
+  message: string;
+  trace_id?: string;
+  correlation_group?: string;
+  metadata?: Record<string, unknown>;
+}
+
 // Legacy types (deprecated)
 export interface MonitoringConfig {
   id: string;

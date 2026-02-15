@@ -15,9 +15,15 @@ import type {
   ProviderStatusRow,
   NotificationChannelRow,
   WaitlistRow,
+  OrganizationRow,
+  UserRow,
+  UsageCounterRow,
+  PlanType,
   EventFilters,
   IncidentFilters,
 } from './index.js';
+import { PLAN_LIMITS } from './index.js';
+import crypto from 'crypto';
 
 interface PostgresConfig {
   host: string;
@@ -25,6 +31,10 @@ interface PostgresConfig {
   database: string;
   username: string;
   password: string;
+}
+
+function generateApiKey(): string {
+  return 'sw_' + crypto.randomBytes(28).toString('hex');
 }
 
 export class PostgresDatabase implements Database {
@@ -40,11 +50,12 @@ export class PostgresDatabase implements Database {
 
   // ─── Projects ───
 
-  async createProject(name: string): Promise<{ id: string }> {
+  async createProject(name: string, organizationId?: string): Promise<{ id: string; api_key?: string }> {
+    const apiKey = organizationId ? generateApiKey() : undefined;
     const rows = await this.sql<Array<{ id: string }>>`
-      INSERT INTO projects (name) VALUES (${name}) RETURNING id
+      INSERT INTO projects (name, organization_id, api_key) VALUES (${name}, ${organizationId || null}, ${apiKey || null}) RETURNING id
     `;
-    return { id: rows[0].id };
+    return { id: rows[0].id, api_key: apiKey };
   }
 
   async getProjects(name?: string): Promise<ProjectRow[]> {
@@ -456,6 +467,140 @@ export class PostgresDatabase implements Database {
       SELECT type, source, message, created_at FROM events
       WHERE id = ANY(${eventIds}::uuid[]) ORDER BY created_at DESC LIMIT 10
     `;
+  }
+
+  // ─── Organizations ───
+
+  async createOrganization(params: { name: string; owner_user_id?: string; plan?: PlanType }): Promise<OrganizationRow> {
+    const plan = params.plan || 'free';
+    const limits = PLAN_LIMITS[plan];
+    const rows = await this.sql<OrganizationRow[]>`
+      INSERT INTO organizations (name, owner_user_id, plan, max_projects, max_events_per_day, retention_days, max_seats)
+      VALUES (${params.name}, ${params.owner_user_id || null}, ${plan},
+              ${limits.max_projects}, ${limits.max_events_per_day}, ${limits.retention_days}, ${limits.max_seats})
+      RETURNING *
+    `;
+    return rows[0];
+  }
+
+  async getOrganization(id: string): Promise<OrganizationRow | null> {
+    const rows = await this.sql<OrganizationRow[]>`SELECT * FROM organizations WHERE id = ${id}`;
+    return rows[0] || null;
+  }
+
+  async getOrganizationByOwnerId(userId: string): Promise<OrganizationRow | null> {
+    const rows = await this.sql<OrganizationRow[]>`SELECT * FROM organizations WHERE owner_user_id = ${userId}`;
+    return rows[0] || null;
+  }
+
+  async getOrganizationByStripeCustomerId(customerId: string): Promise<OrganizationRow | null> {
+    const rows = await this.sql<OrganizationRow[]>`SELECT * FROM organizations WHERE stripe_customer_id = ${customerId}`;
+    return rows[0] || null;
+  }
+
+  async updateOrganizationPlan(id: string, plan: PlanType): Promise<void> {
+    const limits = PLAN_LIMITS[plan];
+    await this.sql`
+      UPDATE organizations SET plan = ${plan}, max_projects = ${limits.max_projects},
+        max_events_per_day = ${limits.max_events_per_day}, retention_days = ${limits.retention_days},
+        max_seats = ${limits.max_seats}, updated_at = NOW()
+      WHERE id = ${id}
+    `;
+  }
+
+  async updateOrganizationStripe(id: string, stripeCustomerId: string, stripeSubscriptionId: string | null): Promise<void> {
+    await this.sql`
+      UPDATE organizations SET stripe_customer_id = ${stripeCustomerId},
+        stripe_subscription_id = ${stripeSubscriptionId}, updated_at = NOW()
+      WHERE id = ${id}
+    `;
+  }
+
+  // ─── Users ───
+
+  async createUser(params: { id: string; email: string; organization_id: string; role?: 'owner' | 'admin' | 'member' }): Promise<UserRow> {
+    const rows = await this.sql<UserRow[]>`
+      INSERT INTO users (id, email, organization_id, role)
+      VALUES (${params.id}, ${params.email}, ${params.organization_id}, ${params.role || 'owner'})
+      RETURNING *
+    `;
+    return rows[0];
+  }
+
+  async getUser(id: string): Promise<UserRow | null> {
+    const rows = await this.sql<UserRow[]>`SELECT * FROM users WHERE id = ${id}`;
+    return rows[0] || null;
+  }
+
+  async getUserByEmail(email: string): Promise<UserRow | null> {
+    const rows = await this.sql<UserRow[]>`SELECT * FROM users WHERE email = ${email}`;
+    return rows[0] || null;
+  }
+
+  async getOrganizationMembers(organizationId: string): Promise<UserRow[]> {
+    return this.sql<UserRow[]>`SELECT * FROM users WHERE organization_id = ${organizationId} ORDER BY created_at ASC`;
+  }
+
+  // ─── Projects (extended) ───
+
+  async getProjectsByOrganization(organizationId: string): Promise<ProjectRow[]> {
+    return this.sql<ProjectRow[]>`SELECT * FROM projects WHERE organization_id = ${organizationId} ORDER BY created_at DESC`;
+  }
+
+  async getProjectByApiKey(apiKey: string): Promise<ProjectRow | null> {
+    const rows = await this.sql<ProjectRow[]>`SELECT * FROM projects WHERE api_key = ${apiKey}`;
+    return rows[0] || null;
+  }
+
+  async regenerateApiKey(projectId: string): Promise<string> {
+    const newKey = generateApiKey();
+    await this.sql`UPDATE projects SET api_key = ${newKey} WHERE id = ${projectId}`;
+    return newKey;
+  }
+
+  // ─── Usage Tracking ───
+
+  async incrementEventCount(projectId: string): Promise<number> {
+    const rows = await this.sql<Array<{ event_count: number }>>`
+      INSERT INTO usage_counters (project_id, date, event_count, span_count)
+      VALUES (${projectId}, CURRENT_DATE, 1, 0)
+      ON CONFLICT (project_id, date) DO UPDATE SET event_count = usage_counters.event_count + 1
+      RETURNING event_count
+    `;
+    return rows[0]?.event_count || 1;
+  }
+
+  async incrementSpanCount(projectId: string): Promise<number> {
+    const rows = await this.sql<Array<{ span_count: number }>>`
+      INSERT INTO usage_counters (project_id, date, event_count, span_count)
+      VALUES (${projectId}, CURRENT_DATE, 0, 1)
+      ON CONFLICT (project_id, date) DO UPDATE SET span_count = usage_counters.span_count + 1
+      RETURNING span_count
+    `;
+    return rows[0]?.span_count || 1;
+  }
+
+  async getDailyUsage(projectId: string): Promise<UsageCounterRow | null> {
+    const rows = await this.sql<UsageCounterRow[]>`
+      SELECT * FROM usage_counters WHERE project_id = ${projectId} AND date = CURRENT_DATE
+    `;
+    return rows[0] || null;
+  }
+
+  async deleteEventsOlderThan(projectId: string, retentionDays: number): Promise<number> {
+    const rows = await this.sql`
+      DELETE FROM events WHERE project_id = ${projectId}
+        AND created_at < NOW() - INTERVAL '1 day' * ${retentionDays}
+    `;
+    return rows.count;
+  }
+
+  async deleteSpansOlderThan(projectId: string, retentionDays: number): Promise<number> {
+    const cutoffMs = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
+    const rows = await this.sql`
+      DELETE FROM spans WHERE project_id = ${projectId} AND start_time < ${cutoffMs}
+    `;
+    return rows.count;
   }
 
   // ─── Legacy Webhooks ───
