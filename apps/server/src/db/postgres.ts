@@ -624,6 +624,34 @@ export class PostgresDatabase implements Database {
     return this.sql<WaitlistRow[]>`SELECT id, email, created_at FROM waitlist ORDER BY created_at DESC`;
   }
 
+  async getServiceMapNodes(projectId: string): Promise<Array<{ service_name: string; span_count: number; error_count: number; avg_duration_ms: number }>> {
+    const rows = await this.sql<Array<{ service_name: string; span_count: number; error_count: number; avg_duration_ms: number }>>`
+      SELECT service_name, COUNT(*)::int as span_count,
+        SUM(CASE WHEN status_code = 'ERROR' THEN 1 ELSE 0 END)::int as error_count,
+        AVG(duration_ms)::float as avg_duration_ms
+      FROM spans
+      WHERE project_id = ${projectId} AND created_at > NOW() - INTERVAL '24 hours'
+      GROUP BY service_name
+    `;
+    return rows;
+  }
+
+  async getServiceMapEdges(projectId: string): Promise<Array<{ source_service: string; target_service: string; call_count: number; error_count: number; avg_duration_ms: number }>> {
+    const rows = await this.sql<Array<{ source_service: string; target_service: string; call_count: number; error_count: number; avg_duration_ms: number }>>`
+      SELECT parent.service_name as source_service,
+        child.service_name as target_service,
+        COUNT(*)::int as call_count,
+        SUM(CASE WHEN child.status_code = 'ERROR' THEN 1 ELSE 0 END)::int as error_count,
+        AVG(child.duration_ms)::float as avg_duration_ms
+      FROM spans child
+      JOIN spans parent ON child.parent_span_id = parent.span_id AND child.trace_id = parent.trace_id
+      WHERE child.project_id = ${projectId} AND parent.service_name != child.service_name
+        AND child.created_at > NOW() - INTERVAL '24 hours'
+      GROUP BY parent.service_name, child.service_name
+    `;
+    return rows;
+  }
+
   async getRecentEventsBySource(projectId: string): Promise<Array<{ source: string; count: number; last_event_at: string }>> {
     const rows = await this.sql<Array<{ source: string; count: number; last_event_at: string }>>`
       SELECT source, COUNT(*)::int as count, MAX(created_at)::text as last_event_at

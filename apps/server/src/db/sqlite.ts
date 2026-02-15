@@ -302,6 +302,9 @@ export class SqliteDatabase implements DatabaseInterface {
     if (!tableExists) {
       this.db.exec(SCHEMA_SQL);
       this.db.exec(MIGRATION_V2_SQL);
+      for (const sql of MIGRATION_V2_ALTER_PROJECTS) {
+        try { this.db.exec(sql); } catch { /* column may already exist */ }
+      }
       this.db.exec(MIGRATION_V3_SQL);
       this.db.prepare("INSERT INTO _meta (key, value) VALUES ('schema_version', ?)").run(String(SCHEMA_VERSION));
       return;
@@ -847,10 +850,9 @@ export class SqliteDatabase implements DatabaseInterface {
   }
 
   async getRecentNotificationCount(channelId: string): Promise<number> {
-    const cutoff = new Date(Date.now() - 60 * 60 * 1000).toISOString();
     const row = this.db.prepare(
-      'SELECT COUNT(*) as count FROM notification_log WHERE channel_id = ? AND sent_at > ?'
-    ).get(channelId, cutoff) as { count: number };
+      "SELECT COUNT(*) as count FROM notification_log WHERE channel_id = ? AND sent_at > datetime('now', '-1 hour')"
+    ).get(channelId) as { count: number };
     return row.count;
   }
 
@@ -1038,6 +1040,32 @@ export class SqliteDatabase implements DatabaseInterface {
       email: r.email as string,
       created_at: parseDate(r.created_at as string) || new Date(),
     }));
+  }
+
+  async getServiceMapNodes(projectId: string): Promise<Array<{ service_name: string; span_count: number; error_count: number; avg_duration_ms: number }>> {
+    return this.db.prepare(`
+      SELECT service_name, COUNT(*) as span_count,
+        SUM(CASE WHEN status_code = 'ERROR' THEN 1 ELSE 0 END) as error_count,
+        AVG(duration_ms) as avg_duration_ms
+      FROM spans
+      WHERE project_id = ? AND created_at > datetime('now', '-24 hours')
+      GROUP BY service_name
+    `).all(projectId) as Array<{ service_name: string; span_count: number; error_count: number; avg_duration_ms: number }>;
+  }
+
+  async getServiceMapEdges(projectId: string): Promise<Array<{ source_service: string; target_service: string; call_count: number; error_count: number; avg_duration_ms: number }>> {
+    return this.db.prepare(`
+      SELECT parent.service_name as source_service,
+        child.service_name as target_service,
+        COUNT(*) as call_count,
+        SUM(CASE WHEN child.status_code = 'ERROR' THEN 1 ELSE 0 END) as error_count,
+        AVG(child.duration_ms) as avg_duration_ms
+      FROM spans child
+      JOIN spans parent ON child.parent_span_id = parent.span_id AND child.trace_id = parent.trace_id
+      WHERE child.project_id = ? AND parent.service_name != child.service_name
+        AND child.created_at > datetime('now', '-24 hours')
+      GROUP BY parent.service_name, child.service_name
+    `).all(projectId) as Array<{ source_service: string; target_service: string; call_count: number; error_count: number; avg_duration_ms: number }>;
   }
 
   async getRecentEventsBySource(projectId: string): Promise<Array<{ source: string; count: number; last_event_at: string }>> {

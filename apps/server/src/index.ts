@@ -55,6 +55,16 @@ if (fs.existsSync(dashboardDir) && fs.existsSync(path.join(dashboardDir, 'index.
   console.log('Dashboard enabled — serving from', dashboardDir);
 }
 
+// Serve the landing / marketing page at /landing
+const landingPagePath = path.join(__dirname, '..', 'src', 'landing', 'index.html');
+if (fs.existsSync(landingPagePath)) {
+  fastify.get('/landing', async (_request, reply) => {
+    reply.type('text/html');
+    return fs.readFileSync(landingPagePath, 'utf-8');
+  });
+  console.log('Landing page enabled at /landing');
+}
+
 // Serve browser monitoring script
 fastify.get('/browser.js', async (_request, reply) => {
   // Look for the @scanwarp/browser package in node_modules
@@ -159,6 +169,19 @@ fastify.get('/api/stack', async (request) => {
   };
 
   return { sourceActivity, configured, providers };
+});
+
+// GET /api/service-map — service graph from OTLP span data
+fastify.get('/api/service-map', async (request) => {
+  const { project_id } = request.query as { project_id: string };
+  if (!project_id) return { nodes: [], edges: [] };
+
+  const [nodes, edges] = await Promise.all([
+    db.getServiceMapNodes(project_id),
+    db.getServiceMapEdges(project_id),
+  ]);
+
+  return { nodes, edges };
 });
 
 // Register cloud platform routes (auth, billing, SSE)

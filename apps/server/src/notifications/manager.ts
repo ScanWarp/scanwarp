@@ -19,7 +19,7 @@ export class NotificationManager {
     const channels: NotificationChannel[] = rows.map((r) => ({
       id: r.id,
       project_id: r.project_id,
-      type: r.type as 'discord' | 'slack',
+      type: r.type as 'discord' | 'slack' | 'email',
       webhook_url: r.webhook_url,
       enabled: r.enabled,
       created_at: r.created_at,
@@ -88,7 +88,7 @@ export class NotificationManager {
     const channels: NotificationChannel[] = rows.map((r) => ({
       id: r.id,
       project_id: r.project_id,
-      type: r.type as 'discord' | 'slack',
+      type: r.type as 'discord' | 'slack' | 'email',
       webhook_url: r.webhook_url,
       enabled: r.enabled,
       created_at: r.created_at,
@@ -200,7 +200,7 @@ export class NotificationManager {
     return rows.map((r) => ({
       id: r.id,
       project_id: r.project_id,
-      type: r.type as 'discord' | 'slack',
+      type: r.type as 'discord' | 'slack' | 'email',
       webhook_url: r.webhook_url,
       enabled: r.enabled,
       created_at: r.created_at,

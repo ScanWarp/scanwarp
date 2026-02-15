@@ -336,6 +336,21 @@ export interface Database {
   // Stack / Integration detection
   getRecentEventsBySource(projectId: string): Promise<Array<{ source: string; count: number; last_event_at: string }>>;
 
+  // Service Map (OTLP span graph)
+  getServiceMapNodes(projectId: string): Promise<Array<{
+    service_name: string;
+    span_count: number;
+    error_count: number;
+    avg_duration_ms: number;
+  }>>;
+  getServiceMapEdges(projectId: string): Promise<Array<{
+    source_service: string;
+    target_service: string;
+    call_count: number;
+    error_count: number;
+    avg_duration_ms: number;
+  }>>;
+
   // Alert Rules
   getAlertRules(projectId: string): Promise<AlertRuleRow[]>;
   getAlertRuleById(id: string): Promise<AlertRuleRow | null>;

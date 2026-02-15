@@ -167,7 +167,33 @@ export const api = {
     const qs = new URLSearchParams(params).toString();
     return get<{ p50: number; p90: number; p95: number; p99: number }>(`/analytics/latency?${qs}`);
   },
+
+  // Service Map
+  getServiceMap: (params: Record<string, string>) => {
+    const qs = new URLSearchParams(params).toString();
+    return get<ServiceMapResponse>(`/api/service-map?${qs}`);
+  },
 };
+
+export interface ServiceMapNode {
+  service_name: string;
+  span_count: number;
+  error_count: number;
+  avg_duration_ms: number;
+}
+
+export interface ServiceMapEdge {
+  source_service: string;
+  target_service: string;
+  call_count: number;
+  error_count: number;
+  avg_duration_ms: number;
+}
+
+export interface ServiceMapResponse {
+  nodes: ServiceMapNode[];
+  edges: ServiceMapEdge[];
+}
 
 export interface StackResponse {
   sourceActivity: Record<string, { count: number; lastEventAt: string }>;

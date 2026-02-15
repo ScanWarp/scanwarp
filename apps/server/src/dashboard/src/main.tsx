@@ -20,6 +20,7 @@ import { StatusPage } from './pages/StatusPage';
 import { Stack } from './pages/Stack';
 import { Alerts } from './pages/Alerts';
 import { Logs } from './pages/Logs';
+import { ServiceMap } from './pages/ServiceMap';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -38,6 +39,7 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/incidents/:id" element={<IncidentDetail />} />
             <Route path="/traces" element={<Traces />} />
             <Route path="/traces/:traceId" element={<TraceDetail />} />
+            <Route path="/service-map" element={<ServiceMap />} />
             <Route path="/alerts" element={<Alerts />} />
             <Route path="/logs" element={<Logs />} />
             <Route path="/onboarding" element={<Onboarding />} />
