@@ -17,6 +17,7 @@ import { Onboarding } from './pages/Onboarding';
 import { Settings } from './pages/Settings';
 import { Usage } from './pages/Usage';
 import { StatusPage } from './pages/StatusPage';
+import { Stack } from './pages/Stack';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -27,6 +28,7 @@ createRoot(document.getElementById('root')!).render(
           <Route path="/status" element={<StatusPage />} />
           <Route element={<Layout />}>
             <Route path="/" element={<Overview />} />
+            <Route path="/stack" element={<Stack />} />
             <Route path="/monitors" element={<Monitors />} />
             <Route path="/monitors/:id" element={<MonitorDetail />} />
             <Route path="/events" element={<Events />} />

@@ -1001,4 +1001,14 @@ export class SqliteDatabase implements DatabaseInterface {
       created_at: parseDate(r.created_at as string) || new Date(),
     }));
   }
+
+  async getRecentEventsBySource(projectId: string): Promise<Array<{ source: string; count: number; last_event_at: string }>> {
+    const rows = this.db.prepare(`
+      SELECT source, COUNT(*) as count, MAX(created_at) as last_event_at
+      FROM events
+      WHERE project_id = ? AND created_at > datetime('now', '-24 hours')
+      GROUP BY source
+    `).all(projectId) as Array<{ source: string; count: number; last_event_at: string }>;
+    return rows;
+  }
 }

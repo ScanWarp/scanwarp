@@ -304,6 +304,9 @@ export interface Database {
   // Waitlist
   addToWaitlist(email: string): Promise<void>;
   getWaitlist(): Promise<WaitlistRow[]>;
+
+  // Stack / Integration detection
+  getRecentEventsBySource(projectId: string): Promise<Array<{ source: string; count: number; last_event_at: string }>>;
 }
 
 // ─── Factory ───

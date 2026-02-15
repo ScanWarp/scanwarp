@@ -621,4 +621,14 @@ export class PostgresDatabase implements Database {
   async getWaitlist(): Promise<WaitlistRow[]> {
     return this.sql<WaitlistRow[]>`SELECT id, email, created_at FROM waitlist ORDER BY created_at DESC`;
   }
+
+  async getRecentEventsBySource(projectId: string): Promise<Array<{ source: string; count: number; last_event_at: string }>> {
+    const rows = await this.sql<Array<{ source: string; count: number; last_event_at: string }>>`
+      SELECT source, COUNT(*)::int as count, MAX(created_at)::text as last_event_at
+      FROM events
+      WHERE project_id = ${projectId} AND created_at > NOW() - INTERVAL '24 hours'
+      GROUP BY source
+    `;
+    return rows;
+  }
 }

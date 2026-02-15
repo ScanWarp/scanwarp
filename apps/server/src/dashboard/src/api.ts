@@ -114,4 +114,16 @@ export const api = {
     const qs = new URLSearchParams(params).toString();
     return get<{ events: number; spans: number; logs: number }>(`/analytics/volume?${qs}`);
   },
+
+  // Stack / Integration detection
+  getStack: (params?: Record<string, string>) => {
+    const qs = params ? '?' + new URLSearchParams(params).toString() : '';
+    return get<StackResponse>(`/api/stack${qs}`);
+  },
 };
+
+export interface StackResponse {
+  sourceActivity: Record<string, { count: number; lastEventAt: string }>;
+  configured: Record<string, boolean>;
+  providers: Record<string, { status: string; displayName: string }>;
+}

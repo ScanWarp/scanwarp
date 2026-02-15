@@ -124,6 +124,38 @@ fastify.get('/provider-status', async () => {
   };
 });
 
+// GET /api/stack — integration status for the Stack page
+fastify.get('/api/stack', async (request) => {
+  const { project_id } = request.query as { project_id?: string };
+
+  const recentEvents = project_id
+    ? await db.getRecentEventsBySource(project_id)
+    : [];
+
+  const sourceActivity: Record<string, { count: number; lastEventAt: string }> = {};
+  for (const row of recentEvents) {
+    sourceActivity[row.source] = { count: row.count, lastEventAt: row.last_event_at };
+  }
+
+  const providerStatuses = providerTracker.getAll();
+  const providers: Record<string, { status: string; displayName: string }> = {};
+  for (const p of providerStatuses) {
+    providers[p.provider] = { status: p.status, displayName: p.displayName };
+  }
+
+  const configured: Record<string, boolean> = {
+    stripe: !!process.env.STRIPE_WEBHOOK_SECRET,
+    github: !!process.env.GITHUB_WEBHOOK_SECRET,
+    supabase: !!(process.env.SUPABASE_PROJECT_REF && process.env.SUPABASE_SERVICE_KEY),
+    vercel: true,
+    otel: true,
+    browser: true,
+    monitor: true,
+  };
+
+  return { sourceActivity, configured, providers };
+});
+
 // Register cloud platform routes (auth, billing, SSE)
 registerAuthRoutes(fastify, db);
 registerBillingRoutes(fastify, db);
