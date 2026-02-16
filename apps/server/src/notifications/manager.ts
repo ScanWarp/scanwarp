@@ -7,8 +7,45 @@ import {
   type NotificationPayload,
 } from './channels.js';
 
+// ── Delayed notification queue entry ──
+
+interface DelayedEntry {
+  incident: Incident;
+  providerContext?: { isProviderIssue: boolean; affectedProviders: string[] };
+  scheduledAt: number;
+}
+
+// ── Digest bucket ──
+
+interface DigestBucket {
+  projectId: string;
+  incidents: Incident[];
+  lastAddedAt: number;
+}
+
 export class NotificationManager {
-  constructor(private db: Database) {}
+  // Delayed warnings: wait 5 minutes to see if they resolve
+  private delayedQueue: Map<string, DelayedEntry> = new Map();
+  private delayCheckInterval: ReturnType<typeof setInterval> | null = null;
+  private readonly DELAY_MS = 5 * 60_000; // 5 minutes
+
+  // Digest: batch info-level incidents per project, flush every 15 minutes
+  private digestBuckets: Map<string, DigestBucket> = new Map();
+  private digestInterval: ReturnType<typeof setInterval> | null = null;
+  private readonly DIGEST_INTERVAL_MS = 15 * 60_000; // 15 minutes
+
+  constructor(private db: Database) {
+    // Start the delayed-check loop (every 30 seconds)
+    this.delayCheckInterval = setInterval(() => this.processDelayedQueue(), 30_000);
+
+    // Start digest flush loop (every 15 minutes)
+    this.digestInterval = setInterval(() => this.flushDigests(), this.DIGEST_INTERVAL_MS);
+  }
+
+  stop(): void {
+    if (this.delayCheckInterval) clearInterval(this.delayCheckInterval);
+    if (this.digestInterval) clearInterval(this.digestInterval);
+  }
 
   async notify(
     incident: Incident,
@@ -19,7 +56,7 @@ export class NotificationManager {
     const channels: NotificationChannel[] = rows.map((r) => ({
       id: r.id,
       project_id: r.project_id,
-      type: r.type as 'discord' | 'slack',
+      type: r.type as 'discord' | 'slack' | 'email',
       webhook_url: r.webhook_url,
       enabled: r.enabled,
       created_at: r.created_at,
@@ -29,19 +66,199 @@ export class NotificationManager {
       return;
     }
 
-    // Check severity and decide when to send
-    const shouldSendNow = await this.shouldSendNotification(
-      incident.severity
-    );
+    // Route by severity
+    const action = this.classifyNotification(incident.severity);
 
-    if (!shouldSendNow) {
+    if (action === 'delay') {
+      // Queue it — will fire in 5 minutes if still open
+      this.delayedQueue.set(incident.id, {
+        incident,
+        providerContext,
+        scheduledAt: Date.now() + this.DELAY_MS,
+      });
       console.log(
-        `Delaying notification for ${incident.severity} incident ${incident.id}`
+        `Delaying warning notification for incident ${incident.id} (5 min window)`
       );
       return;
     }
 
-    // Get correlated events
+    if (action === 'digest') {
+      // Add to digest bucket for this project
+      const bucket = this.digestBuckets.get(incident.project_id) || {
+        projectId: incident.project_id,
+        incidents: [],
+        lastAddedAt: Date.now(),
+      };
+      bucket.incidents.push(incident);
+      bucket.lastAddedAt = Date.now();
+      this.digestBuckets.set(incident.project_id, bucket);
+      console.log(
+        `Buffered info incident ${incident.id} into digest (${bucket.incidents.length} pending)`
+      );
+      return;
+    }
+
+    // action === 'immediate' — send now
+    await this.sendToChannels(incident, channels, providerContext);
+  }
+
+  async notifyResolution(incident: Incident): Promise<void> {
+    // If a delayed warning was waiting, cancel it
+    if (this.delayedQueue.has(incident.id)) {
+      this.delayedQueue.delete(incident.id);
+      console.log(`Cancelled delayed notification for resolved incident ${incident.id}`);
+      return; // No need to notify resolution if we never notified about it
+    }
+
+    // Get enabled channels for this project
+    const rows = await this.db.getEnabledChannels(incident.project_id);
+    const channels: NotificationChannel[] = rows.map((r) => ({
+      id: r.id,
+      project_id: r.project_id,
+      type: r.type as 'discord' | 'slack' | 'email',
+      webhook_url: r.webhook_url,
+      enabled: r.enabled,
+      created_at: r.created_at,
+    }));
+
+    if (channels.length === 0) {
+      return;
+    }
+
+    const payload: NotificationPayload = {
+      incident,
+    };
+
+    // Send resolution notification to all channels (with retry)
+    for (const channel of channels) {
+      try {
+        const resolutionChannel = createResolutionChannel(channel);
+        await resolutionChannel.sendWithRetry(payload);
+
+        console.log(
+          `Sent resolution notification to ${channel.type} channel ${channel.id}`
+        );
+      } catch (error) {
+        console.error(
+          `Failed to send resolution notification to channel ${channel.id} (after retries):`,
+          error
+        );
+      }
+    }
+  }
+
+  // ── Delayed Queue Processor ──
+
+  private async processDelayedQueue(): Promise<void> {
+    const now = Date.now();
+
+    for (const [incidentId, entry] of this.delayedQueue) {
+      if (now < entry.scheduledAt) continue;
+
+      // Time's up — check if incident is still open
+      this.delayedQueue.delete(incidentId);
+
+      try {
+        const current = await this.db.getIncident(incidentId);
+        if (!current || current.status === 'resolved') {
+          console.log(
+            `Delayed incident ${incidentId} already resolved — skipping notification`
+          );
+          continue;
+        }
+
+        // Still open after delay — send it
+        const rows = await this.db.getEnabledChannels(entry.incident.project_id);
+        const channels: NotificationChannel[] = rows.map((r) => ({
+          id: r.id,
+          project_id: r.project_id,
+          type: r.type as 'discord' | 'slack' | 'email',
+          webhook_url: r.webhook_url,
+          enabled: r.enabled,
+          created_at: r.created_at,
+        }));
+
+        if (channels.length > 0) {
+          console.log(`Sending delayed warning notification for incident ${incidentId}`);
+          await this.sendToChannels(entry.incident, channels, entry.providerContext);
+        }
+      } catch (error) {
+        console.error(`Error processing delayed notification for ${incidentId}:`, error);
+      }
+    }
+  }
+
+  // ── Digest Flusher ──
+
+  private async flushDigests(): Promise<void> {
+    for (const [projectId, bucket] of this.digestBuckets) {
+      if (bucket.incidents.length === 0) continue;
+
+      this.digestBuckets.delete(projectId);
+
+      try {
+        const rows = await this.db.getEnabledChannels(projectId);
+        const channels: NotificationChannel[] = rows.map((r) => ({
+          id: r.id,
+          project_id: r.project_id,
+          type: r.type as 'discord' | 'slack' | 'email',
+          webhook_url: r.webhook_url,
+          enabled: r.enabled,
+          created_at: r.created_at,
+        }));
+
+        if (channels.length === 0) continue;
+
+        // Build a digest "incident" summarizing all buffered info incidents
+        const digestIncident: Incident = {
+          id: `digest-${projectId}-${Date.now()}`,
+          project_id: projectId,
+          events: bucket.incidents.flatMap((i) => i.events).slice(0, 20),
+          status: 'open',
+          severity: 'info',
+          diagnosis_text: `Digest: ${bucket.incidents.length} info-level incident(s) in the last 15 minutes.\n\n` +
+            bucket.incidents
+              .slice(0, 10)
+              .map((i, idx) => `${idx + 1}. ${i.diagnosis_text || 'No diagnosis'}`)
+              .join('\n'),
+          diagnosis_fix: bucket.incidents.length === 1
+            ? bucket.incidents[0].diagnosis_fix
+            : `Review ${bucket.incidents.length} incidents in the ScanWarp dashboard.`,
+          fix_prompt: undefined,
+          created_at: new Date(),
+        };
+
+        const payload: NotificationPayload = { incident: digestIncident };
+
+        for (const channel of channels) {
+          try {
+            const canSend = await this.checkRateLimit(channel.id, digestIncident.id);
+            if (!canSend) continue;
+
+            const notificationChannel = createChannel(channel);
+            await notificationChannel.sendWithRetry(payload);
+            await this.db.logNotification(channel.id, digestIncident.id);
+
+            console.log(
+              `Sent digest (${bucket.incidents.length} incidents) to ${channel.type} channel ${channel.id}`
+            );
+          } catch (error) {
+            console.error(`Failed to send digest to channel ${channel.id} (after retries):`, error);
+          }
+        }
+      } catch (error) {
+        console.error(`Error flushing digest for project ${projectId}:`, error);
+      }
+    }
+  }
+
+  // ── Core send logic ──
+
+  private async sendToChannels(
+    incident: Incident,
+    channels: NotificationChannel[],
+    providerContext?: { isProviderIssue: boolean; affectedProviders: string[] },
+  ): Promise<void> {
     const correlatedEvents = await this.getCorrelatedEvents(incident);
 
     const payload: NotificationPayload = {
@@ -51,10 +268,8 @@ export class NotificationManager {
       affectedProviders: providerContext?.affectedProviders,
     };
 
-    // Send to all channels with rate limiting
     for (const channel of channels) {
       try {
-        // Check rate limits
         const canSend = await this.checkRateLimit(channel.id, incident.id);
         if (!canSend) {
           console.log(
@@ -63,11 +278,9 @@ export class NotificationManager {
           continue;
         }
 
-        // Create and send notification
         const notificationChannel = createChannel(channel);
-        await notificationChannel.send(payload);
+        await notificationChannel.sendWithRetry(payload);
 
-        // Log the notification
         await this.db.logNotification(channel.id, incident.id);
 
         console.log(
@@ -75,45 +288,7 @@ export class NotificationManager {
         );
       } catch (error) {
         console.error(
-          `Failed to send notification to channel ${channel.id}:`,
-          error
-        );
-      }
-    }
-  }
-
-  async notifyResolution(incident: Incident): Promise<void> {
-    // Get enabled channels for this project
-    const rows = await this.db.getEnabledChannels(incident.project_id);
-    const channels: NotificationChannel[] = rows.map((r) => ({
-      id: r.id,
-      project_id: r.project_id,
-      type: r.type as 'discord' | 'slack',
-      webhook_url: r.webhook_url,
-      enabled: r.enabled,
-      created_at: r.created_at,
-    }));
-
-    if (channels.length === 0) {
-      return;
-    }
-
-    const payload: NotificationPayload = {
-      incident,
-    };
-
-    // Send resolution notification to all channels
-    for (const channel of channels) {
-      try {
-        const resolutionChannel = createResolutionChannel(channel);
-        await resolutionChannel.send(payload);
-
-        console.log(
-          `Sent resolution notification to ${channel.type} channel ${channel.id}`
-        );
-      } catch (error) {
-        console.error(
-          `Failed to send resolution notification to channel ${channel.id}:`,
+          `Failed to send notification to channel ${channel.id} (after retries):`,
           error
         );
       }
@@ -137,26 +312,11 @@ export class NotificationManager {
     return await this.db.getCorrelatedEvents(eventIds);
   }
 
-  private async shouldSendNotification(severity: string): Promise<boolean> {
-    // Critical: send immediately
-    if (severity === 'critical') {
-      return true;
-    }
-
-    // Warning: wait 5 minutes to see if it resolves itself
-    // For now, we'll send immediately, but this could be enhanced
-    // with a background job that checks if warnings persist
-    if (severity === 'warning') {
-      return true; // TODO: Implement delayed notification logic
-    }
-
-    // Info: could be part of daily digest
-    // For now, we'll send immediately
-    if (severity === 'info') {
-      return true; // TODO: Implement digest logic
-    }
-
-    return true;
+  private classifyNotification(severity: string): 'immediate' | 'delay' | 'digest' {
+    if (severity === 'critical' || severity === 'high') return 'immediate';
+    if (severity === 'warning') return 'delay';
+    if (severity === 'info') return 'digest';
+    return 'immediate';
   }
 
   private async checkRateLimit(
@@ -181,14 +341,14 @@ export class NotificationManager {
   // API methods for channel management
   async createChannel(
     projectId: string,
-    type: 'discord' | 'slack',
+    type: 'discord' | 'slack' | 'email',
     webhookUrl: string
   ): Promise<NotificationChannel> {
     const row = await this.db.createChannel(projectId, type, webhookUrl);
     return {
       id: row.id,
       project_id: row.project_id,
-      type: row.type as 'discord' | 'slack',
+      type: row.type as 'discord' | 'slack' | 'email',
       webhook_url: row.webhook_url,
       enabled: row.enabled,
       created_at: row.created_at,
@@ -200,7 +360,7 @@ export class NotificationManager {
     return rows.map((r) => ({
       id: r.id,
       project_id: r.project_id,
-      type: r.type as 'discord' | 'slack',
+      type: r.type as 'discord' | 'slack' | 'email',
       webhook_url: r.webhook_url,
       enabled: r.enabled,
       created_at: r.created_at,

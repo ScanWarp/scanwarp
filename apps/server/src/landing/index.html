@@ -1,0 +1,637 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ScanWarp — Monitoring for Vibe Coders</title>
+  <meta name="description" content="ScanWarp monitors your entire stack — Vercel, Stripe, Supabase, GitHub — catches problems, diagnoses them with AI, and gives you the fix prompt. Like having a senior SRE watching your app 24/7." />
+  <meta name="theme-color" content="#F2EBE0" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3e%3crect width='32' height='32' fill='%23a44200' rx='0'/%3e%3crect x='8' y='8' width='6' height='6' fill='%23FAF6F0'/%3e%3crect x='18' y='8' width='6' height='6' fill='%23FAF6F0'/%3e%3crect x='8' y='18' width='6' height='6' fill='%23FAF6F0'/%3e%3c/svg%3e" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Space+Mono:wght@400;700&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+    :root {
+      --sand-light: #F2EBE0;
+      --sand: #E8DCC8;
+      --sand-dark: #D4C4A8;
+      --brown: #6d5537;
+      --brown-dark: #5C4A32;
+      --brown-darker: #3D2E1C;
+      --cream: #FAF6F0;
+      --charcoal: #2A2318;
+      --orange: #a44200;
+      --glow: #E8863E;
+      --red: #ba4135;
+      --green: #2c701d;
+      --green-light: #6DBF5A;
+      --blue: #4A7FB5;
+    }
+
+    body {
+      background: var(--sand-light);
+      color: var(--brown-darker);
+      font-family: 'DM Sans', sans-serif;
+      line-height: 1.7;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Scanline overlay */
+    body::after {
+      content: '';
+      position: fixed;
+      top: 0; left: 0;
+      width: 100%; height: 100%;
+      pointer-events: none;
+      z-index: 9999;
+      background: repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(0,0,0,0.015) 2px, rgba(0,0,0,0.015) 4px);
+    }
+
+    .pixel { font-family: 'Press Start 2P', monospace; }
+    .mono { font-family: 'Space Mono', monospace; }
+
+    .container { max-width: 72rem; margin: 0 auto; padding: 0 1.5rem; }
+
+    /* Nav */
+    .nav {
+      border-bottom: 3px solid var(--brown-dark);
+      background: var(--sand-light);
+      position: sticky; top: 0; z-index: 50;
+    }
+    .nav-inner {
+      display: flex; align-items: center; height: 3.5rem; gap: 1rem;
+    }
+    .logo-icon {
+      width: 28px; height: 28px; flex-shrink: 0;
+    }
+    .logo-text {
+      font-size: 0.85rem; letter-spacing: 2px;
+      color: var(--brown-darker);
+    }
+    .nav-links { display: flex; gap: 0.5rem; margin-left: auto; }
+    .nav-links a {
+      font-size: 0.7rem; letter-spacing: 1px; text-transform: uppercase;
+      padding: 0.5rem 0.75rem; color: var(--brown);
+      text-decoration: none; border: 2px solid transparent;
+      transition: all 0.15s;
+    }
+    .nav-links a:hover {
+      color: var(--orange); background: var(--sand);
+    }
+    .nav-cta {
+      background: var(--orange) !important;
+      color: var(--cream) !important;
+      border: 2px solid var(--brown-dark) !important;
+    }
+    .nav-cta:hover {
+      background: var(--glow) !important;
+      transform: translate(-2px, -2px);
+      box-shadow: 2px 2px 0 var(--brown-dark);
+    }
+
+    /* Hero */
+    .hero {
+      padding: 5rem 0 4rem;
+      text-align: center;
+    }
+    .hero-badge {
+      display: inline-block;
+      font-size: 0.5rem; letter-spacing: 3px;
+      text-transform: uppercase;
+      color: var(--orange);
+      border: 2px solid var(--orange);
+      padding: 0.25rem 0.75rem;
+      margin-bottom: 2rem;
+    }
+    .hero h1 {
+      font-size: clamp(1rem, 3vw, 1.5rem);
+      line-height: 2;
+      text-shadow: 1px 1px 0 var(--sand), -1px -1px 0 rgba(255,255,255,0.5);
+      max-width: 42rem;
+      margin: 0 auto;
+    }
+    .hero p {
+      max-width: 36rem;
+      margin: 1.5rem auto 0;
+      color: var(--brown);
+      font-size: 1.05rem;
+    }
+    .hero-actions {
+      margin-top: 2.5rem;
+      display: flex; gap: 1rem;
+      justify-content: center; flex-wrap: wrap;
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-block;
+      font-size: 0.55rem; letter-spacing: 1px;
+      text-transform: uppercase;
+      padding: 0.9rem 1.5rem;
+      border: 3px solid var(--brown-dark);
+      cursor: pointer;
+      transition: all 0.15s;
+      text-decoration: none;
+    }
+    .btn:hover {
+      transform: translate(-3px, -3px);
+      box-shadow: 3px 3px 0 var(--brown-dark);
+    }
+    .btn-primary {
+      background: var(--orange); color: var(--cream);
+    }
+    .btn-primary:hover { background: var(--glow); }
+    .btn-secondary {
+      background: var(--cream); color: var(--brown-darker);
+    }
+    .btn-secondary:hover { background: var(--sand); }
+
+    /* Terminal */
+    .terminal {
+      background: var(--charcoal);
+      border: 3px solid var(--brown-dark);
+      padding: 1.5rem;
+      position: relative;
+      line-height: 2;
+      color: var(--sand);
+      font-size: 0.85rem;
+      text-align: left;
+      max-width: 36rem;
+      margin: 3rem auto 0;
+    }
+    .terminal-label {
+      position: absolute; top: -0.7rem; left: 0.75rem;
+      background: var(--charcoal);
+      font-size: 0.4rem; letter-spacing: 2px;
+      text-transform: uppercase;
+      color: var(--brown);
+      padding: 0 0.5rem;
+    }
+    .terminal .prompt { color: var(--glow); }
+    .terminal .success { color: var(--green-light); }
+    .terminal .dim { color: var(--brown); }
+
+    /* Sections */
+    .section { padding: 5rem 0; }
+    .section-dark { background: var(--charcoal); color: var(--sand); }
+    .section-title {
+      font-size: 0.55rem; letter-spacing: 4px;
+      text-transform: uppercase;
+      color: var(--orange);
+      margin-bottom: 1rem;
+    }
+    .section h2 {
+      font-size: clamp(0.8rem, 2vw, 1.1rem);
+      line-height: 1.8;
+      text-shadow: 1px 1px 0 var(--sand), -1px -1px 0 rgba(255,255,255,0.5);
+    }
+    .section-dark h2 { text-shadow: none; color: var(--cream); }
+    .section-dark .section-title { color: var(--glow); }
+
+    /* Feature grid */
+    .features {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+      gap: 1.5rem;
+      margin-top: 3rem;
+    }
+    .feature-card {
+      background: var(--cream);
+      border: 3px solid var(--brown-dark);
+      padding: 1.5rem;
+      transition: all 0.15s;
+    }
+    .feature-card:hover {
+      transform: translate(-2px, -2px);
+      box-shadow: 2px 2px 0 var(--brown-dark);
+    }
+    .feature-icon {
+      font-size: 1.5rem;
+      margin-bottom: 0.75rem;
+    }
+    .feature-card h3 {
+      font-size: 0.85rem;
+      margin-bottom: 0.5rem;
+      color: var(--brown-darker);
+    }
+    .feature-card p {
+      font-size: 0.85rem;
+      color: var(--brown);
+      line-height: 1.6;
+    }
+
+    /* Stack logos */
+    .stack-grid {
+      display: flex; flex-wrap: wrap;
+      gap: 1rem; justify-content: center;
+      margin-top: 2rem;
+    }
+    .stack-item {
+      background: var(--cream);
+      border: 2px solid var(--brown-dark);
+      padding: 0.75rem 1.25rem;
+      font-size: 0.7rem; letter-spacing: 1px;
+      text-transform: uppercase;
+      color: var(--brown-dark);
+      transition: all 0.15s;
+    }
+    .stack-item:hover {
+      border-color: var(--orange); color: var(--orange);
+    }
+
+    /* Pricing */
+    .pricing-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+      gap: 1.5rem;
+      margin-top: 3rem;
+    }
+    .price-card {
+      background: var(--cream);
+      border: 3px solid var(--brown-dark);
+      padding: 2rem 1.5rem;
+      position: relative;
+      overflow: hidden;
+    }
+    .price-card::before {
+      content: '';
+      position: absolute; top: 0; left: 0; right: 0;
+      height: 3px;
+      background: var(--orange);
+    }
+    .price-card.featured {
+      border-color: var(--orange);
+    }
+    .price-card.featured::before {
+      background: var(--green);
+    }
+    .price-name {
+      font-size: 0.5rem; letter-spacing: 3px;
+      text-transform: uppercase;
+      color: var(--orange);
+      margin-bottom: 1rem;
+    }
+    .price-amount {
+      font-size: 2rem;
+      font-weight: 700;
+      color: var(--brown-darker);
+    }
+    .price-period {
+      font-size: 0.8rem;
+      color: var(--brown);
+    }
+    .price-features {
+      margin-top: 1.5rem;
+      list-style: none;
+    }
+    .price-features li {
+      padding: 0.4rem 0;
+      font-size: 0.8rem;
+      color: var(--brown);
+      border-bottom: 1px solid var(--sand-dark);
+    }
+    .price-features li::before {
+      content: '\2713  ';
+      color: var(--green);
+      font-weight: bold;
+    }
+
+    /* Waitlist form */
+    .waitlist-form {
+      display: flex; gap: 0.5rem;
+      max-width: 28rem;
+      margin: 2rem auto 0;
+    }
+    .waitlist-input {
+      flex: 1;
+      background: var(--cream);
+      border: 2px solid var(--brown-dark);
+      padding: 0.75rem 1rem;
+      font-size: 0.85rem;
+      color: var(--brown-darker);
+      outline: none;
+      font-family: 'Space Mono', monospace;
+    }
+    .waitlist-input:focus { border-color: var(--orange); }
+    .waitlist-input::placeholder { color: var(--brown); }
+    .waitlist-msg {
+      margin-top: 0.75rem;
+      font-size: 0.75rem;
+      text-align: center;
+    }
+    .waitlist-msg.success { color: var(--green); }
+    .waitlist-msg.error { color: var(--red); }
+
+    /* Footer */
+    .footer {
+      border-top: 3px solid var(--brown-dark);
+      padding: 3rem 0;
+      text-align: center;
+    }
+    .footer p { color: var(--brown); font-size: 0.8rem; }
+    .footer a { color: var(--orange); text-decoration: none; }
+    .footer a:hover { color: var(--glow); }
+
+    /* Responsive */
+    @media (max-width: 640px) {
+      .nav-links a:not(.nav-cta) { display: none; }
+      .hero { padding: 3rem 0 2rem; }
+      .section { padding: 3rem 0; }
+    }
+
+    /* Blink animation */
+    @keyframes blink {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.3; }
+    }
+    .blink { animation: blink 2s infinite; }
+
+    /* Typing animation for terminal */
+    @keyframes typing { from { width: 0; } to { width: 100%; } }
+  </style>
+</head>
+<body>
+
+  <!-- Nav -->
+  <nav class="nav">
+    <div class="container nav-inner">
+      <svg class="logo-icon" width="28" height="28" viewBox="0 0 28 28" xmlns="http://www.w3.org/2000/svg">
+        <rect width="28" height="28" fill="#a44200" stroke="#5C4A32" stroke-width="2" />
+        <rect x="6" y="6" width="5" height="5" fill="#FAF6F0" />
+        <rect x="14" y="6" width="5" height="5" fill="#FAF6F0" />
+        <rect x="6" y="14" width="5" height="5" fill="#FAF6F0" />
+      </svg>
+      <span class="pixel logo-text">SCANWARP</span>
+      <div class="nav-links mono">
+        <a href="#features">Features</a>
+        <a href="#stack">Stack</a>
+        <a href="#pricing">Pricing</a>
+        <a href="#waitlist" class="nav-cta pixel">Get Started</a>
+      </div>
+    </div>
+  </nav>
+
+  <!-- Hero -->
+  <section class="hero container">
+    <span class="pixel hero-badge">Monitoring for Vibe Coders</span>
+    <h1 class="pixel">Your app is live.<br />Do you know if it's working?</h1>
+    <p>
+      ScanWarp watches your entire stack &mdash; Vercel, Stripe, Supabase, GitHub &mdash;
+      catches problems before your users do, diagnoses them with AI,
+      and gives you the fix prompt. One command to set up. Zero config.
+    </p>
+    <div class="hero-actions">
+      <a href="#waitlist" class="btn btn-primary pixel">Join Waitlist</a>
+      <a href="https://github.com/nicholasgriffintn/scanwarp" class="btn btn-secondary pixel" target="_blank" rel="noopener">View on GitHub</a>
+    </div>
+
+    <div class="terminal mono">
+      <span class="pixel terminal-label">Terminal</span>
+      <div><span class="prompt">$</span> npx scanwarp init</div>
+      <div class="success">&#10003; Connected to Vercel (log drain active)</div>
+      <div class="success">&#10003; Connected to Stripe (webhook verified)</div>
+      <div class="success">&#10003; Browser monitoring enabled</div>
+      <div class="success">&#10003; AI diagnosis ready (Claude)</div>
+      <div class="dim">&nbsp;</div>
+      <div><span class="prompt">$</span> scanwarp status</div>
+      <div class="success">All systems operational <span class="blink" style="display:inline-block;width:8px;height:8px;background:#6DBF5A;margin-left:4px;vertical-align:middle;"></span></div>
+    </div>
+  </section>
+
+  <!-- Features -->
+  <section class="section" id="features">
+    <div class="container">
+      <span class="pixel section-title">What It Does</span>
+      <h2 class="pixel">Everything you need to know if your app is broken</h2>
+      <p style="color: var(--brown); margin-top: 0.75rem; max-width: 36rem;">
+        ScanWarp monitors your stack, catches errors, correlates them with infrastructure outages,
+        and uses AI to tell you exactly what went wrong and how to fix it.
+      </p>
+
+      <div class="features">
+        <div class="feature-card">
+          <div class="feature-icon">&#x1f6a8;</div>
+          <h3>Instant Error Detection</h3>
+          <p>Catches errors from Vercel, your browser, OTLP traces, Stripe webhooks, and GitHub CI &mdash; all in one feed.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">&#x1f9e0;</div>
+          <h3>AI Diagnosis</h3>
+          <p>Every incident gets an AI-generated root cause analysis and a fix prompt you can paste into Cursor or Claude Code.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">&#x2601;&#xfe0f;</div>
+          <h3>Provider Outage Correlation</h3>
+          <p>Checks Vercel, Supabase, Stripe, AWS, and Cloudflare status pages. Tells you "it's not your code, Vercel is down."</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">&#x1f514;</div>
+          <h3>Alert Rules</h3>
+          <p>Set threshold, pattern, or any-error rules. Get notified on Discord, Slack, or email when things break.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">&#x1f50d;</div>
+          <h3>Log Explorer</h3>
+          <p>Full-text search across your production logs. Filter by level, source, time range. Live tail mode.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">&#x1f3af;</div>
+          <h3>OpenTelemetry Traces</h3>
+          <p>Auto-instrument your Node.js app. See request waterfalls, find slow queries, trace errors to their source.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">&#x1f916;</div>
+          <h3>MCP Server for AI Tools</h3>
+          <p>12 tools for Cursor, Claude Code, and Windsurf. Your AI assistant can query incidents, search events, and check health.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">&#x1f4ca;</div>
+          <h3>Service Map</h3>
+          <p>Visualize how your services connect. See request flow, error rates, and latency between each service.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">&#x1f310;</div>
+          <h3>Public Status Page</h3>
+          <p>A real-time status page showing your infrastructure health. Share with your team or users.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Stack -->
+  <section class="section section-dark" id="stack">
+    <div class="container" style="text-align: center;">
+      <span class="pixel section-title">Your Stack, Monitored</span>
+      <h2 class="pixel">Works with everything you already use</h2>
+      <p style="color: var(--brown); margin-top: 0.75rem;">
+        One-click integrations. No agent to install. Just webhooks, log drains, and OTLP.
+      </p>
+
+      <div class="stack-grid mono">
+        <span class="stack-item">Vercel</span>
+        <span class="stack-item">Stripe</span>
+        <span class="stack-item">Supabase</span>
+        <span class="stack-item">GitHub</span>
+        <span class="stack-item">Cloudflare</span>
+        <span class="stack-item">Railway</span>
+        <span class="stack-item">AWS</span>
+        <span class="stack-item">Resend</span>
+        <span class="stack-item">OpenTelemetry</span>
+        <span class="stack-item">Next.js</span>
+        <span class="stack-item">Node.js</span>
+        <span class="stack-item">React</span>
+      </div>
+
+      <div class="terminal mono" style="margin-top: 3rem;">
+        <span class="pixel terminal-label">How it works</span>
+        <div><span class="prompt">1.</span> Vercel sends errors to ScanWarp via log drain</div>
+        <div><span class="prompt">2.</span> ScanWarp fingerprints, deduplicates, correlates</div>
+        <div><span class="prompt">3.</span> AI diagnoses root cause + generates fix prompt</div>
+        <div><span class="prompt">4.</span> You get a Discord/Slack/email alert with the fix</div>
+        <div><span class="prompt">5.</span> Paste the fix prompt into Cursor &mdash; done</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Pricing -->
+  <section class="section" id="pricing">
+    <div class="container" style="text-align: center;">
+      <span class="pixel section-title">Pricing</span>
+      <h2 class="pixel">Start free, scale when you need to</h2>
+
+      <div class="pricing-grid">
+        <div class="price-card">
+          <div class="pixel price-name">Free</div>
+          <div class="price-amount">$0</div>
+          <div class="price-period">forever</div>
+          <ul class="price-features">
+            <li>1 project</li>
+            <li>10,000 events/day</li>
+            <li>1 day retention</li>
+            <li>Health checks (60s)</li>
+            <li>AI diagnosis</li>
+            <li>Discord &amp; Slack alerts</li>
+          </ul>
+          <a href="#waitlist" class="btn btn-secondary pixel" style="width:100%; margin-top:1.5rem; text-align:center;">Get Started</a>
+        </div>
+
+        <div class="price-card featured">
+          <div class="pixel price-name">Pro</div>
+          <div class="price-amount">$19</div>
+          <div class="price-period">/month</div>
+          <ul class="price-features">
+            <li>5 projects</li>
+            <li>100,000 events/day</li>
+            <li>30 day retention</li>
+            <li>Health checks (30s)</li>
+            <li>AI diagnosis</li>
+            <li>All notification channels</li>
+            <li>ClickHouse analytics</li>
+            <li>Log explorer</li>
+          </ul>
+          <a href="#waitlist" class="btn btn-primary pixel" style="width:100%; margin-top:1.5rem; text-align:center;">Join Waitlist</a>
+        </div>
+
+        <div class="price-card">
+          <div class="pixel price-name">Team</div>
+          <div class="price-amount">$49</div>
+          <div class="price-period">/month</div>
+          <ul class="price-features">
+            <li>20 projects</li>
+            <li>1M events/day</li>
+            <li>90 day retention</li>
+            <li>Health checks (30s)</li>
+            <li>3 team seats</li>
+            <li>All notification channels</li>
+            <li>Priority support</li>
+            <li>Service map</li>
+          </ul>
+          <a href="#waitlist" class="btn btn-secondary pixel" style="width:100%; margin-top:1.5rem; text-align:center;">Join Waitlist</a>
+        </div>
+      </div>
+
+      <p style="margin-top: 2rem; color: var(--brown); font-size: 0.85rem;">
+        Self-hosted is always free and unlimited. Use SQLite, no Docker needed.
+      </p>
+    </div>
+  </section>
+
+  <!-- Waitlist / CTA -->
+  <section class="section section-dark" id="waitlist">
+    <div class="container" style="text-align: center;">
+      <span class="pixel section-title">Early Access</span>
+      <h2 class="pixel">Ship with confidence. Let ScanWarp watch your back.</h2>
+      <p style="color: var(--brown); margin-top: 0.75rem; max-width: 30rem; margin-left: auto; margin-right: auto;">
+        Join the waitlist for the hosted version, or self-host right now.
+      </p>
+
+      <form class="waitlist-form" id="waitlistForm" onsubmit="return submitWaitlist(event)">
+        <input type="email" class="waitlist-input mono" placeholder="you@example.com" required id="waitlistEmail" />
+        <button type="submit" class="btn btn-primary pixel">Join</button>
+      </form>
+      <div class="waitlist-msg mono" id="waitlistMsg"></div>
+
+      <div style="margin-top: 3rem;">
+        <p class="mono" style="font-size: 0.8rem; color: var(--brown);">Or self-host right now:</p>
+        <div class="terminal mono" style="max-width: 24rem; margin-top: 1rem;">
+          <div><span class="prompt">$</span> npx scanwarp init</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Footer -->
+  <footer class="footer">
+    <div class="container">
+      <p class="mono">
+        <a href="/">ScanWarp</a> &middot;
+        <a href="https://github.com/nicholasgriffintn/scanwarp" target="_blank" rel="noopener">GitHub</a> &middot;
+        <a href="/status">Status</a>
+      </p>
+      <p style="margin-top: 0.5rem;">&copy; 2025 ScanWarp. Monitoring for people who ship fast.</p>
+    </div>
+  </footer>
+
+  <script>
+    async function submitWaitlist(e) {
+      e.preventDefault();
+      const email = document.getElementById('waitlistEmail').value;
+      const msg = document.getElementById('waitlistMsg');
+
+      try {
+        const res = await fetch('/waitlist', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email }),
+        });
+
+        if (res.ok) {
+          msg.className = 'waitlist-msg mono success';
+          msg.textContent = 'You\'re on the list! We\'ll be in touch.';
+          document.getElementById('waitlistEmail').value = '';
+        } else {
+          const data = await res.json();
+          msg.className = 'waitlist-msg mono error';
+          msg.textContent = data.error || 'Something went wrong. Try again.';
+        }
+      } catch {
+        msg.className = 'waitlist-msg mono error';
+        msg.textContent = 'Failed to connect. Try again later.';
+      }
+
+      return false;
+    }
+
+    // Smooth scroll for anchor links
+    document.querySelectorAll('a[href^="#"]').forEach(anchor => {
+      anchor.addEventListener('click', function(e) {
+        e.preventDefault();
+        const target = document.querySelector(this.getAttribute('href'));
+        if (target) target.scrollIntoView({ behavior: 'smooth' });
+      });
+    });
+  </script>
+
+</body>
+</html>

@@ -19,6 +19,9 @@ import {
   getRecentTraces,
   getTraceDetail,
   getTraceForIncident,
+  getServiceHealth,
+  searchEvents,
+  getAnalytics,
 } from './tools.js';
 
 // Parse command line arguments
@@ -250,6 +253,89 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
           required: ['incident_id'],
         },
       },
+      {
+        name: 'get_service_health',
+        description:
+          'Get a comprehensive health summary for a project. Shows monitor status (up/down), external provider health (Vercel, Supabase, Stripe, GitHub), and active incident counts. Use this for a quick overview before diving into details.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            project_id: {
+              type: 'string',
+              description: 'Project ID to check health for',
+            },
+          },
+          required: ['project_id'],
+        },
+      },
+      {
+        name: 'search_events',
+        description:
+          'Search for events matching a text query across all sources. Useful for finding specific errors, tracing issues across services, or investigating patterns. Returns matching events with their source, type, severity, and timing.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            project_id: {
+              type: 'string',
+              description: 'Project ID to search in',
+            },
+            query: {
+              type: 'string',
+              description: 'Search text to match against event messages, sources, and types',
+            },
+            source: {
+              type: 'string',
+              description: 'Optional: filter by source (vercel, supabase, stripe, github, monitor, otel, browser)',
+            },
+            limit: {
+              type: 'number',
+              description: 'Maximum number of results (default: 20)',
+            },
+          },
+          required: ['project_id', 'query'],
+        },
+      },
+      {
+        name: 'get_analytics',
+        description:
+          'Get analytics data powered by ClickHouse — event volume over time, top errors, service performance, latency percentiles. Use this for trend analysis and capacity planning.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            project_id: {
+              type: 'string',
+              description: 'Project ID',
+            },
+            type: {
+              type: 'string',
+              description: 'Type of analytics query',
+              enum: ['timeseries', 'errors', 'services', 'latency', 'volume'],
+            },
+            from: {
+              type: 'string',
+              description: 'Start time (ISO 8601). Defaults to 24h ago.',
+            },
+            to: {
+              type: 'string',
+              description: 'End time (ISO 8601). Defaults to now.',
+            },
+            interval: {
+              type: 'string',
+              description: 'Time bucket interval for timeseries (1m, 5m, 1h, 1d). Default: 1h',
+              enum: ['1m', '5m', '1h', '1d'],
+            },
+            service_name: {
+              type: 'string',
+              description: 'Filter by service name (for latency queries)',
+            },
+            limit: {
+              type: 'number',
+              description: 'Max results for errors query (default: 10)',
+            },
+          },
+          required: ['project_id', 'type'],
+        },
+      },
     ],
   };
 });
@@ -351,6 +437,51 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'get_trace_for_incident': {
         const { incident_id } = args as { incident_id: string };
         const result = await getTraceForIncident(api, incident_id);
+        return {
+          content: [{ type: 'text', text: result }],
+        };
+      }
+
+      case 'get_service_health': {
+        const { project_id } = args as { project_id: string };
+        const result = await getServiceHealth(api, project_id);
+        return {
+          content: [{ type: 'text', text: result }],
+        };
+      }
+
+      case 'search_events': {
+        const { project_id, query, source, limit } = args as {
+          project_id: string;
+          query: string;
+          source?: string;
+          limit?: number;
+        };
+        const result = await searchEvents(api, project_id, query, { source, limit });
+        return {
+          content: [{ type: 'text', text: result }],
+        };
+      }
+
+      case 'get_analytics': {
+        const { project_id, type, from, to, interval, service_name, limit } = args as {
+          project_id: string;
+          type: 'timeseries' | 'errors' | 'services' | 'latency' | 'volume';
+          from?: string;
+          to?: string;
+          interval?: string;
+          service_name?: string;
+          limit?: number;
+        };
+        const result = await getAnalytics(api, {
+          projectId: project_id,
+          type,
+          from,
+          to,
+          interval,
+          serviceName: service_name,
+          limit,
+        });
         return {
           content: [{ type: 'text', text: result }],
         };

@@ -1,6 +1,7 @@
 import type { Database } from '../db/index.js';
 import type { Monitor, Event } from '@scanwarp/core';
 import { checkAllPages, type PageCheckResult } from './page-checker.js';
+import type { AnomalyDetector } from './AnomalyDetector.js';
 
 interface CheckResult {
   success: boolean;
@@ -14,9 +15,18 @@ export class MonitorRunner {
   private db: Database;
   private intervalId?: NodeJS.Timeout;
   private isRunning = false;
+  private anomalyDetector: AnomalyDetector | null = null;
 
   constructor(db: Database) {
     this.db = db;
+  }
+
+  /**
+   * Set the anomaly detector so response times from every health check
+   * feed into the sliding-window tracker for latency degradation detection.
+   */
+  setAnomalyDetector(detector: AnomalyDetector): void {
+    this.anomalyDetector = detector;
   }
 
   async start() {
@@ -81,6 +91,20 @@ export class MonitorRunner {
     // Update monitor status and last_checked_at
     const newStatus = result.success ? 'up' : 'down';
     await this.db.updateMonitorStatus(monitor.id, newStatus);
+
+    // Store individual check result for uptime history
+    await this.db.insertMonitorCheck({
+      monitor_id: monitor.id,
+      status: newStatus,
+      response_time_ms: result.responseTime,
+      status_code: result.statusCode ?? null,
+      error: result.error ?? null,
+    });
+
+    // Feed response time into anomaly detector's sliding window
+    if (this.anomalyDetector) {
+      this.anomalyDetector.recordResponseTime(monitor.id, result.responseTime);
+    }
 
     // Update statistics
     await this.updateStats(monitor.id, result);

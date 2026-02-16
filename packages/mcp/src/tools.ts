@@ -1,4 +1,4 @@
-import type { ScanWarpAPI, SpanRow } from './api.js';
+import type { ScanWarpAPI, SpanRow, AnalyticsOptions } from './api.js';
 
 function formatTimeSince(date: Date): string {
   const now = new Date();
@@ -520,6 +520,172 @@ export async function getTraceForIncident(
       return `❌ Error fetching traces for incident: ${error.message}`;
     }
     return `❌ Error fetching traces for incident`;
+  }
+}
+
+export async function getServiceHealth(
+  api: ScanWarpAPI,
+  projectId: string
+): Promise<string> {
+  try {
+    const health = await api.getServiceHealth(projectId);
+
+    let output = `Service Health for project ${projectId.substring(0, 8)}...\n`;
+    output += `${'─'.repeat(50)}\n\n`;
+
+    // Monitors
+    const upMonitors = health.monitors.filter(m => m.status === 'up');
+    const downMonitors = health.monitors.filter(m => m.status === 'down');
+
+    output += `MONITORS (${health.monitors.length} total):\n`;
+    if (downMonitors.length > 0) {
+      output += `  ✗ ${downMonitors.length} DOWN:\n`;
+      for (const m of downMonitors) {
+        output += `    • ${m.url}\n`;
+      }
+    }
+    if (upMonitors.length > 0) {
+      output += `  ✓ ${upMonitors.length} UP\n`;
+    }
+    if (health.monitors.length === 0) {
+      output += `  No monitors configured.\n`;
+    }
+    output += '\n';
+
+    // Providers
+    output += `EXTERNAL PROVIDERS:\n`;
+    if (health.providers.length === 0) {
+      output += `  No provider status data available.\n`;
+    }
+    for (const p of health.providers) {
+      const icon = p.status === 'operational' ? '✓' : p.status === 'degraded' ? '⚠' : '✗';
+      output += `  ${icon} ${p.provider}: ${p.status}\n`;
+    }
+    output += '\n';
+
+    // Active incidents
+    output += `ACTIVE INCIDENTS: ${health.incidents.length}\n`;
+    if (health.incidents.length > 0) {
+      const bySeverity: Record<string, number> = {};
+      for (const inc of health.incidents) {
+        bySeverity[inc.severity] = (bySeverity[inc.severity] || 0) + 1;
+      }
+      for (const [sev, count] of Object.entries(bySeverity)) {
+        output += `  ${sev}: ${count}\n`;
+      }
+      output += `\nUse get_incidents or get_incident_detail for details.\n`;
+    } else {
+      output += `  No active incidents.\n`;
+    }
+
+    return output;
+  } catch (error) {
+    if (error instanceof Error) {
+      return `❌ Error fetching service health: ${error.message}`;
+    }
+    return `❌ Error fetching service health`;
+  }
+}
+
+export async function searchEvents(
+  api: ScanWarpAPI,
+  projectId: string,
+  query: string,
+  options: { source?: string; limit?: number } = {}
+): Promise<string> {
+  try {
+    const events = await api.getEvents({
+      projectId,
+      source: options.source,
+      limit: options.limit || 20,
+    });
+
+    // Client-side search filter (the API may not support full-text search yet)
+    const queryLower = query.toLowerCase();
+    const filtered = events.filter(e =>
+      e.message.toLowerCase().includes(queryLower) ||
+      e.source.toLowerCase().includes(queryLower) ||
+      e.type.toLowerCase().includes(queryLower)
+    );
+
+    if (filtered.length === 0) {
+      return `No events matching "${query}" found.`;
+    }
+
+    let output = `Found ${filtered.length} event${filtered.length !== 1 ? 's' : ''} matching "${query}":\n\n`;
+
+    for (const event of filtered) {
+      const timeSince = formatTimeSince(event.created_at);
+      output += `[${event.source}] ${event.type} — ${timeSince}\n`;
+      output += `  ${event.message}\n`;
+      output += `  Severity: ${event.severity}\n\n`;
+    }
+
+    return output;
+  } catch (error) {
+    if (error instanceof Error) {
+      return `❌ Error searching events: ${error.message}`;
+    }
+    return `❌ Error searching events`;
+  }
+}
+
+export async function getAnalytics(
+  api: ScanWarpAPI,
+  options: AnalyticsOptions
+): Promise<string> {
+  try {
+    const data = await api.getAnalytics(options) as Record<string, unknown>;
+
+    switch (options.type) {
+      case 'timeseries': {
+        const buckets = (data.buckets || []) as Array<{ bucket: string; count: number }>;
+        if (buckets.length === 0) return 'No event data for this time range.';
+        const total = buckets.reduce((sum, b) => sum + b.count, 0);
+        let output = `Event volume (${buckets.length} buckets, ${total} total events):\n\n`;
+        for (const b of buckets) {
+          const bar = '#'.repeat(Math.min(Math.ceil((b.count / Math.max(...buckets.map(x => x.count), 1)) * 30), 30));
+          output += `${b.bucket}  ${bar} ${b.count}\n`;
+        }
+        return output;
+      }
+      case 'errors': {
+        const errors = (data.errors || []) as Array<{ fingerprint: string; message: string; count: number; last_seen: string }>;
+        if (errors.length === 0) return 'No errors found in this time range.';
+        let output = `Top ${errors.length} error${errors.length !== 1 ? 's' : ''} by frequency:\n\n`;
+        for (const e of errors) {
+          output += `${e.count}x  ${e.message}\n`;
+          output += `     Fingerprint: ${e.fingerprint.substring(0, 12)} | Last: ${e.last_seen}\n\n`;
+        }
+        return output;
+      }
+      case 'services': {
+        const services = (data.services || []) as Array<{ service: string; span_count: number; error_count: number; avg_duration_ms: number }>;
+        if (services.length === 0) return 'No service data available.';
+        let output = `Service breakdown (${services.length} service${services.length !== 1 ? 's' : ''}):\n\n`;
+        for (const s of services) {
+          const errorRate = s.span_count > 0 ? ((s.error_count / s.span_count) * 100).toFixed(1) : '0.0';
+          output += `${s.service}\n`;
+          output += `  Spans: ${s.span_count} | Errors: ${s.error_count} (${errorRate}%) | Avg: ${Math.round(s.avg_duration_ms)}ms\n\n`;
+        }
+        return output;
+      }
+      case 'latency': {
+        const p = data as { p50?: number; p90?: number; p95?: number; p99?: number };
+        return `Latency percentiles${options.serviceName ? ` for ${options.serviceName}` : ''}:\n  p50: ${Math.round(p.p50 || 0)}ms\n  p90: ${Math.round(p.p90 || 0)}ms\n  p95: ${Math.round(p.p95 || 0)}ms\n  p99: ${Math.round(p.p99 || 0)}ms`;
+      }
+      case 'volume': {
+        const v = data as { events?: number; spans?: number; logs?: number };
+        return `Data volume:\n  Events: ${v.events || 0}\n  Spans: ${v.spans || 0}\n  Logs: ${v.logs || 0}`;
+      }
+      default:
+        return JSON.stringify(data, null, 2);
+    }
+  } catch (error) {
+    if (error instanceof Error) {
+      return `❌ Error fetching analytics: ${error.message}`;
+    }
+    return `❌ Error fetching analytics`;
   }
 }
 

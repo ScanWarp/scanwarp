@@ -1,0 +1,41 @@
+# ScanWarp — Simple self-hosted setup (SQLite, no external deps)
+#
+# Usage:
+#   docker compose -f docker-compose.selfhost.yml up -d
+#
+# Dashboard: http://localhost:3000
+# API:       http://localhost:3000/health
+
+services:
+  scanwarp:
+    build:
+      context: .
+      dockerfile: apps/server/Dockerfile
+    container_name: scanwarp
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    volumes:
+      - scanwarp-data:/data
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - SQLITE_PATH=/data/scanwarp.db
+      # Optional integrations (uncomment as needed):
+      # - STRIPE_WEBHOOK_SECRET=whsec_...
+      # - GITHUB_WEBHOOK_SECRET=...
+      # - SUPABASE_PROJECT_REF=...
+      # - SUPABASE_SERVICE_KEY=...
+      # - RESEND_API_KEY=re_...
+      # - RESEND_FROM_EMAIL=ScanWarp <alerts@yoursite.com>
+      # - ANTHROPIC_API_KEY=sk-ant-...
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  scanwarp-data:
+    driver: local

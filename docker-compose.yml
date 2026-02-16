@@ -19,6 +19,27 @@ services:
       timeout: 5s
       retries: 5
 
+  clickhouse:
+    image: clickhouse/clickhouse-server:24-alpine
+    container_name: scanwarp-clickhouse
+    environment:
+      CLICKHOUSE_DB: scanwarp
+      CLICKHOUSE_USER: scanwarp
+      CLICKHOUSE_PASSWORD: scanwarp
+    ports:
+      - "8123:8123"
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    healthcheck:
+      test: ["CMD", "clickhouse-client", "--query", "SELECT 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   server:
     build:
       context: .
@@ -31,12 +52,29 @@ services:
       POSTGRES_DB: scanwarp
       POSTGRES_USER: scanwarp
       POSTGRES_PASSWORD: scanwarp
+      # ClickHouse analytics (optional — leave empty to disable)
+      CLICKHOUSE_URL: ${CLICKHOUSE_URL:-http://clickhouse:8123}
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-scanwarp}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-scanwarp}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-scanwarp}
+      # Cloud mode (optional — leave empty for self-hosted)
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:-}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:-}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_BILLING_WEBHOOK_SECRET: ${STRIPE_BILLING_WEBHOOK_SECRET:-}
+      STRIPE_PRO_PRICE_ID: ${STRIPE_PRO_PRICE_ID:-}
+      STRIPE_TEAM_PRICE_ID: ${STRIPE_TEAM_PRICE_ID:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     ports:
       - "3000:3000"
     depends_on:
       postgres:
         condition: service_healthy
+      clickhouse:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:
   postgres_data:
+  clickhouse_data:

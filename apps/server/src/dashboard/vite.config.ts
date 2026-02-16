@@ -21,6 +21,10 @@ export default defineConfig({
       '/channels': 'http://localhost:3000',
       '/v1': 'http://localhost:3000',
       '/api': 'http://localhost:3000',
+      '/auth': 'http://localhost:3000',
+      '/billing': 'http://localhost:3000',
+      '/ingest': 'http://localhost:3000',
+      '/analytics': 'http://localhost:3000',
     },
   },
 });

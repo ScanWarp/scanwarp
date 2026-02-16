@@ -8,6 +8,9 @@ import { devCommand } from './commands/dev.js';
 import { devMcpCommand } from './commands/dev-mcp.js';
 import { serverCommand } from './commands/server.js';
 import { mcpCommand } from './commands/mcp.js';
+import { connectCommand } from './commands/connect.js';
+import { deployCheckCommand } from './commands/deploy-check.js';
+import { incidentsCommand } from './commands/incidents.js';
 import { config } from './config.js';
 
 const program = new Command();
@@ -15,7 +18,7 @@ const program = new Command();
 program
   .name('scanwarp')
   .description('Your AI writes your code. ScanWarp keeps it running.')
-  .version('0.3.0');
+  .version('0.4.0');
 
 program
   .command('init')
@@ -37,6 +40,21 @@ program
   });
 
 program
+  .command('connect [integration]')
+  .description('Connect an integration (vercel, stripe, supabase, browser, otel, notifications)')
+  .option('-s, --server <url>', 'ScanWarp server URL')
+  .action(async (integration, options) => {
+    try {
+      options.server = options.server || config.getServerUrl();
+      options.integration = integration;
+      await connectCommand(options);
+    } catch (error) {
+      console.error('Error:', error instanceof Error ? error.message : error);
+      process.exit(1);
+    }
+  });
+
+program
   .command('status')
   .description('Check monitoring status')
   .option('-s, --server <url>', 'ScanWarp server URL')
@@ -44,6 +62,44 @@ program
     try {
       options.server = options.server || config.getServerUrl();
       await statusCommand(options);
+    } catch (error) {
+      console.error('Error:', error instanceof Error ? error.message : error);
+      process.exit(1);
+    }
+  });
+
+program
+  .command('incidents')
+  .description('View incidents')
+  .option('-s, --server <url>', 'ScanWarp server URL')
+  .option('--status <status>', 'Filter by status (open/resolved/investigating)')
+  .option('--severity <severity>', 'Filter by severity (critical/warning/info)')
+  .option('-l, --limit <number>', 'Max incidents to show', '20')
+  .option('--json', 'Output as JSON')
+  .action(async (options) => {
+    try {
+      options.server = options.server || config.getServerUrl();
+      if (options.limit) options.limit = parseInt(options.limit);
+      await incidentsCommand(options);
+    } catch (error) {
+      console.error('Error:', error instanceof Error ? error.message : error);
+      process.exit(1);
+    }
+  });
+
+program
+  .command('deploy-check')
+  .alias('check')
+  .description('Pre/post-deploy health check')
+  .option('-s, --server <url>', 'ScanWarp server URL')
+  .option('-u, --url <url>', 'Production URL to check')
+  .option('-w, --wait <seconds>', 'Seconds to wait before re-check', '0')
+  .option('--strict', 'Exit with code 1 on any failure (for CI)')
+  .action(async (options) => {
+    try {
+      options.server = options.server || config.getServerUrl();
+      if (options.wait) options.wait = parseInt(options.wait);
+      await deployCheckCommand(options);
     } catch (error) {
       console.error('Error:', error instanceof Error ? error.message : error);
       process.exit(1);
@@ -113,14 +169,6 @@ program
       console.error('Error:', error instanceof Error ? error.message : error);
       process.exit(1);
     }
-  });
-
-program
-  .command('incidents')
-  .description('View open incidents')
-  .option('-s, --server <url>', 'ScanWarp server URL', 'http://localhost:3000')
-  .action(() => {
-    console.log('Incidents command coming soon...');
   });
 
 program

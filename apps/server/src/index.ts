@@ -3,7 +3,8 @@ import cors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
 import path from 'path';
 import fs from 'fs';
-import type { WebhookPayload, VercelLogDrainPayload } from '@scanwarp/core';
+import type { VercelLogDrainPayload } from '@scanwarp/core';
+import { computeFingerprint } from '@scanwarp/core';
 import { createDatabase } from './db/index.js';
 import { MonitorRunner } from './monitoring/MonitorRunner.js';
 import { AnomalyDetector } from './monitoring/AnomalyDetector.js';
@@ -15,15 +16,62 @@ import { registerGitHubWebhook } from './integrations/github.js';
 import { registerOtlpRoutes } from './integrations/otlp.js';
 import { NotificationManager } from './notifications/manager.js';
 import { ProviderStatusTracker } from './providers/status.js';
+import { registerAuthRoutes } from './auth/routes.js';
+import { registerBillingRoutes } from './billing/routes.js';
+import { registerSSERoutes, broadcastEvent } from './sse/events.js';
+import { RetentionWorker } from './workers/retention.js';
+import { isCloudMode } from './auth/middleware.js';
+import { ClickHouseAnalytics } from './analytics/clickhouse.js';
+import { registerAnalyticsRoutes } from './analytics/routes.js';
+import { AlertEngine } from './alerts/engine.js';
+import { registerAlertRoutes } from './alerts/routes.js';
+import { registerSecurityHeaders, registerRateLimiting } from './security.js';
+import { registerExportRoutes } from './export/routes.js';
+import { registerUptimeRoutes } from './uptime/report.js';
+import {
+  validate,
+  CreateProjectBody,
+  CreateMonitorBody,
+  GetEventsQuery,
+  GetIncidentsQuery,
+  CreateChannelBody,
+  ToggleChannelBody,
+  WaitlistBody,
+  BrowserErrorsBody,
+  WebhookBody,
+} from './validation.js';
 
 const db = createDatabase();
+const analytics = new ClickHouseAnalytics();
 
 const fastify = Fastify({
   logger: true,
   bodyLimit: 1048576 * 5, // 5MB for webhooks
+  trustProxy: true,       // trust X-Forwarded-For for rate limiting behind reverse proxy
 });
 
-fastify.register(cors);
+// CORS — configurable via CORS_ORIGIN env var
+// Examples: CORS_ORIGIN=https://app.scanwarp.dev
+//           CORS_ORIGIN=https://app.scanwarp.dev,https://status.scanwarp.dev
+//           (unset = allow all origins, suitable for self-hosted)
+const corsOrigin = process.env.CORS_ORIGIN;
+fastify.register(cors, {
+  origin: corsOrigin
+    ? corsOrigin.split(',').map((s) => s.trim())
+    : true, // true = reflect request origin (allow all)
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+  allowedHeaders: [
+    'Content-Type',
+    'Authorization',
+    'x-api-key',
+    'x-scanwarp-project-id',
+  ],
+});
+
+// Security headers + rate limiting
+registerSecurityHeaders(fastify);
+const rateLimiter = registerRateLimiting(fastify);
 
 // Serve the dashboard SPA if the built files exist
 const dashboardDir = path.join(__dirname, 'dashboard');
@@ -42,6 +90,26 @@ if (fs.existsSync(dashboardDir) && fs.existsSync(path.join(dashboardDir, 'index.
   });
 
   console.log('Dashboard enabled — serving from', dashboardDir);
+}
+
+// Serve the landing / marketing page at /landing
+const landingPagePath = path.join(__dirname, '..', 'src', 'landing', 'index.html');
+if (fs.existsSync(landingPagePath)) {
+  fastify.get('/landing', async (_request, reply) => {
+    reply.type('text/html');
+    return fs.readFileSync(landingPagePath, 'utf-8');
+  });
+  console.log('Landing page enabled at /landing');
+}
+
+// Serve the public status page at /status (standalone HTML, no SPA required)
+const statusPagePath = path.join(__dirname, '..', 'src', 'status', 'index.html');
+if (fs.existsSync(statusPagePath)) {
+  fastify.get('/status', async (_request, reply) => {
+    reply.type('text/html');
+    return fs.readFileSync(statusPagePath, 'utf-8');
+  });
+  console.log('Public status page enabled at /status');
 }
 
 // Serve browser monitoring script
@@ -81,6 +149,12 @@ const providerTracker = new ProviderStatusTracker();
 // Wire provider tracker into incident service for outage correlation
 incidentService.setProviderTracker(providerTracker);
 
+// Wire anomaly detector into monitor runner for response time tracking
+monitorRunner.setAnomalyDetector(anomalyDetector);
+
+// Initialize alert rules engine
+const alertEngine = new AlertEngine(db, notificationManager);
+
 // Initialize optional integrations based on env vars
 let supabasePoller: SupabasePoller | null = null;
 if (process.env.SUPABASE_PROJECT_REF && process.env.SUPABASE_SERVICE_KEY) {
@@ -115,19 +189,88 @@ fastify.get('/provider-status', async () => {
   };
 });
 
+// GET /api/stack — integration status for the Stack page
+fastify.get('/api/stack', async (request) => {
+  const { project_id } = request.query as { project_id?: string };
+
+  const recentEvents = project_id
+    ? await db.getRecentEventsBySource(project_id)
+    : [];
+
+  const sourceActivity: Record<string, { count: number; lastEventAt: string }> = {};
+  for (const row of recentEvents) {
+    sourceActivity[row.source] = { count: row.count, lastEventAt: row.last_event_at };
+  }
+
+  const providerStatuses = providerTracker.getAll();
+  const providers: Record<string, { status: string; displayName: string }> = {};
+  for (const p of providerStatuses) {
+    providers[p.provider] = { status: p.status, displayName: p.displayName };
+  }
+
+  const configured: Record<string, boolean> = {
+    stripe: !!process.env.STRIPE_WEBHOOK_SECRET,
+    github: !!process.env.GITHUB_WEBHOOK_SECRET,
+    supabase: !!(process.env.SUPABASE_PROJECT_REF && process.env.SUPABASE_SERVICE_KEY),
+    vercel: true,
+    otel: true,
+    browser: true,
+    monitor: true,
+  };
+
+  return { sourceActivity, configured, providers };
+});
+
+// GET /api/service-map — service graph from OTLP span data
+fastify.get('/api/service-map', async (request) => {
+  const { project_id } = request.query as { project_id: string };
+  if (!project_id) return { nodes: [], edges: [] };
+
+  const [nodes, edges] = await Promise.all([
+    db.getServiceMapNodes(project_id),
+    db.getServiceMapEdges(project_id),
+  ]);
+
+  return { nodes, edges };
+});
+
+// Register cloud platform routes (auth, billing, SSE)
+registerAuthRoutes(fastify, db);
+registerBillingRoutes(fastify, db);
+registerSSERoutes(fastify, db);
+
+if (isCloudMode()) {
+  console.log('Cloud mode enabled (SUPABASE_URL configured)');
+} else {
+  console.log('Self-hosted mode (no auth)');
+}
+
 // Register provider webhooks
 registerStripeWebhook(fastify, db, process.env.STRIPE_WEBHOOK_SECRET);
 registerGitHubWebhook(fastify, db, process.env.GITHUB_WEBHOOK_SECRET);
 
 // Register OTLP trace/metric ingest routes
-registerOtlpRoutes(fastify, db, anomalyDetector, incidentService);
+registerOtlpRoutes(fastify, db, anomalyDetector, incidentService, analytics);
+
+// Register ClickHouse analytics routes
+registerAnalyticsRoutes(fastify, analytics);
+
+// Register alert rules routes
+registerAlertRoutes(fastify, db);
+
+// Register data export routes (CSV/JSON)
+registerExportRoutes(fastify, db);
+
+// Register uptime report / SLA routes
+registerUptimeRoutes(fastify, db);
 
 // Project management endpoints
-fastify.post<{ Body: { name: string } }>('/projects', async (request, reply) => {
-  const { name } = request.body;
+fastify.post('/projects', async (request, reply) => {
+  const body = validate(CreateProjectBody, request.body, reply);
+  if (!body) return;
 
   try {
-    const result = await db.createProject(name);
+    const result = await db.createProject(body.name);
     return { success: true, id: result.id };
   } catch (error) {
     request.log.error(error);
@@ -143,13 +286,12 @@ fastify.get('/projects', async (request) => {
 });
 
 // Monitor management endpoints
-fastify.post<{
-  Body: { project_id: string; url: string; check_interval_seconds?: number };
-}>('/monitors', async (request, reply) => {
-  const { project_id, url, check_interval_seconds = 60 } = request.body;
+fastify.post('/monitors', async (request, reply) => {
+  const body = validate(CreateMonitorBody, request.body, reply);
+  if (!body) return;
 
   try {
-    const monitor = await db.createMonitor(project_id, url, check_interval_seconds);
+    const monitor = await db.createMonitor(body.project_id, body.url, body.check_interval_seconds);
     return { success: true, monitor };
   } catch (error) {
     request.log.error(error);
@@ -175,17 +317,27 @@ fastify.get<{ Params: { id: string } }>('/monitors/:id', async (request, reply) 
   return { monitor };
 });
 
-// Events endpoints
-fastify.get('/events', async (request) => {
-  const { monitor_id, project_id, type, source, limit = 100 } = request.query as {
-    monitor_id?: string;
-    project_id?: string;
-    type?: string;
-    source?: string;
-    limit?: number;
-  };
+// Monitor uptime history (for real uptime bars)
+fastify.get<{ Params: { id: string } }>('/monitors/:id/uptime', async (request, reply) => {
+  const { id } = request.params;
+  const { days = 90 } = request.query as { days?: number };
 
-  const events = await db.getEvents({ monitor_id, project_id, type, source, limit });
+  const monitor = await db.getMonitorById(id);
+  if (!monitor) {
+    reply.code(404);
+    return { error: 'Monitor not found' };
+  }
+
+  const history = await db.getMonitorUptimeHistory(id, Number(days));
+  return { monitor_id: id, days: Number(days), history };
+});
+
+// Events endpoints
+fastify.get('/events', async (request, reply) => {
+  const query = validate(GetEventsQuery, request.query, reply);
+  if (!query) return;
+
+  const events = await db.getEvents(query);
   return { events };
 });
 
@@ -197,7 +349,23 @@ fastify.post<{ Body: VercelLogDrainPayload[] }>('/ingest/vercel', async (request
     let errorCount = 0;
 
     for (const log of logs) {
-      // Only process error-level logs
+      // Send ALL log levels to ClickHouse analytics
+      const logProjectId = log.deploymentId || log.source || 'unknown';
+      analytics.insertLog({
+        project_id: logProjectId,
+        log_id: crypto.randomUUID(),
+        level: log.level || 'info',
+        source: 'vercel',
+        service: log.source || 'unknown',
+        message: log.message,
+        fingerprint: computeFingerprint('vercel', log.level || 'info', log.message),
+        trace_id: '',
+        span_id: '',
+        metadata: JSON.stringify(log),
+        timestamp: new Date(log.timestamp),
+      });
+
+      // Only process error-level logs for events/incidents
       if (log.level === 'error') {
         // Find or create a project for this deployment
         const { id: projectId } = await db.getOrCreateProject(log.deploymentId || log.source);
@@ -211,6 +379,26 @@ fastify.post<{ Body: VercelLogDrainPayload[] }>('/ingest/vercel', async (request
           raw_data: log as unknown as Record<string, unknown>,
           severity: 'high',
         });
+
+        // Dual-write to ClickHouse analytics
+        analytics.insertEvent({
+          project_id: projectId,
+          event_id: eventRow.id,
+          type: 'error',
+          source: 'vercel',
+          severity: 'high',
+          message: log.message,
+          raw_data: JSON.stringify(log),
+          timestamp: new Date(),
+        });
+
+        // Track usage + broadcast to SSE
+        await db.incrementEventCount(projectId);
+        broadcastEvent(eventRow);
+
+        // Evaluate alert rules
+        alertEngine.evaluate(eventRow).catch((err) =>
+          request.log.error({ err }, 'Alert evaluation failed'));
 
         // Run anomaly detection
         const event = {
@@ -253,11 +441,12 @@ fastify.post<{ Body: VercelLogDrainPayload[] }>('/ingest/vercel', async (request
 });
 
 // Legacy webhook endpoint
-fastify.post<{ Body: WebhookPayload }>('/webhook', async (request, reply) => {
-  const { event, service, data, timestamp } = request.body;
+fastify.post('/webhook', async (request, reply) => {
+  const body = validate(WebhookBody, request.body, reply);
+  if (!body) return;
 
   try {
-    await db.insertWebhookEvent(event, service, data, timestamp);
+    await db.insertWebhookEvent(body.event, body.service, body.data, body.timestamp);
 
     return { success: true, message: 'Webhook received' };
   } catch (error) {
@@ -268,14 +457,11 @@ fastify.post<{ Body: WebhookPayload }>('/webhook', async (request, reply) => {
 });
 
 // Incident management endpoints
-fastify.get('/incidents', async (request) => {
-  const { project_id, status, limit = 50 } = request.query as {
-    project_id?: string;
-    status?: string;
-    limit?: number;
-  };
+fastify.get('/incidents', async (request, reply) => {
+  const query = validate(GetIncidentsQuery, request.query, reply);
+  if (!query) return;
 
-  const incidents = await db.getIncidents({ project_id, status, limit });
+  const incidents = await db.getIncidents(query);
   return { incidents };
 });
 
@@ -312,16 +498,15 @@ fastify.post<{ Params: { id: string } }>('/incidents/:id/resolve', async (reques
 });
 
 // Notification channel management endpoints
-fastify.post<{
-  Body: { project_id: string; type: 'discord' | 'slack'; webhook_url: string };
-}>('/channels', async (request, reply) => {
-  const { project_id, type, webhook_url } = request.body;
+fastify.post('/channels', async (request, reply) => {
+  const body = validate(CreateChannelBody, request.body, reply);
+  if (!body) return;
 
   try {
     const channel = await notificationManager.createChannel(
-      project_id,
-      type,
-      webhook_url
+      body.project_id,
+      body.type,
+      body.webhook_url
     );
     return { success: true, channel };
   } catch (error) {
@@ -359,15 +544,16 @@ fastify.delete<{ Params: { id: string } }>('/channels/:id', async (request, repl
   }
 });
 
-fastify.post<{ Params: { id: string }; Body: { enabled: boolean } }>(
+fastify.post<{ Params: { id: string } }>(
   '/channels/:id/toggle',
   async (request, reply) => {
     const { id } = request.params;
-    const { enabled } = request.body;
+    const body = validate(ToggleChannelBody, request.body, reply);
+    if (!body) return;
 
     try {
-      await notificationManager.toggleChannel(id, enabled);
-      return { success: true, message: `Channel ${enabled ? 'enabled' : 'disabled'}` };
+      await notificationManager.toggleChannel(id, body.enabled);
+      return { success: true, message: `Channel ${body.enabled ? 'enabled' : 'disabled'}` };
     } catch (error) {
       request.log.error(error);
       reply.code(500);
@@ -393,14 +579,11 @@ fastify.post<{ Params: { id: string } }>('/channels/:id/test', async (request, r
 
 // Submit email to waitlist
 fastify.post('/waitlist', async (request, reply) => {
-  const { email } = request.body as { email: string };
-
-  if (!email || !email.includes('@')) {
-    return reply.code(400).send({ error: 'Valid email required' });
-  }
+  const body = validate(WaitlistBody, request.body, reply);
+  if (!body) return;
 
   try {
-    await db.addToWaitlist(email);
+    await db.addToWaitlist(body.email);
 
     return { success: true, message: 'Added to waitlist' };
   } catch (err) {
@@ -436,34 +619,17 @@ fastify.get('/waitlist', async (request, reply) => {
 });
 
 // Browser error tracking endpoint
-fastify.post<{
-  Headers: { 'x-scanwarp-project-id': string };
-  Body: {
-    errors: Array<{
-      type: string;
-      message: string;
-      stack?: string;
-      timestamp: number;
-      url: string;
-      userAgent: string;
-      filename?: string;
-      lineno?: number;
-      colno?: number;
-      sessionId: string;
-    }>;
-  };
-}>('/api/browser-errors', async (request, reply) => {
-  const projectId = request.headers['x-scanwarp-project-id'];
+fastify.post('/api/browser-errors', async (request, reply) => {
+  const projectId = (request.headers as Record<string, string>)['x-scanwarp-project-id'];
 
   if (!projectId) {
     return reply.code(400).send({ error: 'Missing x-scanwarp-project-id header' });
   }
 
-  const { errors } = request.body;
+  const body = validate(BrowserErrorsBody, request.body, reply);
+  if (!body) return;
 
-  if (!errors || !Array.isArray(errors)) {
-    return reply.code(400).send({ error: 'Missing or invalid errors array' });
-  }
+  const { errors } = body;
 
   try {
     let createdCount = 0;
@@ -478,6 +644,22 @@ fastify.post<{
         raw_data: error as unknown as Record<string, unknown>,
         severity: error.type === 'blank_screen' || error.type === 'unhandled_error' ? 'high' : 'medium',
       });
+
+      // Dual-write to ClickHouse analytics
+      analytics.insertEvent({
+        project_id: projectId,
+        event_id: eventRow.id,
+        type: 'error',
+        source: 'browser',
+        severity: error.type === 'blank_screen' || error.type === 'unhandled_error' ? 'high' : 'medium',
+        message: eventRow.message,
+        raw_data: JSON.stringify(error),
+        timestamp: new Date(),
+      });
+
+      // Evaluate alert rules
+      alertEngine.evaluate(eventRow).catch((err) =>
+        request.log.error({ err }, 'Alert evaluation failed'));
 
       // Run anomaly detection
       const event = {
@@ -519,8 +701,14 @@ fastify.post<{
   }
 });
 
+// Initialize retention worker
+const retentionWorker = new RetentionWorker(db);
+
 const start = async () => {
   try {
+    // Initialize ClickHouse analytics (no-op if CLICKHOUSE_URL not set)
+    await analytics.init();
+
     const port = parseInt(process.env.PORT || '3000');
     await fastify.listen({ port, host: '0.0.0.0' });
 
@@ -532,6 +720,9 @@ const start = async () => {
 
     // Start the in-memory provider status tracker (for incident correlation)
     await providerTracker.start();
+
+    // Start data retention worker
+    await retentionWorker.start();
 
     // Start optional integrations
     if (supabasePoller) {
@@ -551,9 +742,14 @@ process.on('SIGTERM', async () => {
   await monitorRunner.stop();
   await statusChecker.stop();
   await providerTracker.stop();
+  await retentionWorker.stop();
+  notificationManager.stop();
+  rateLimiter.stop();
   if (supabasePoller) {
     await supabasePoller.stop();
   }
+  await analytics.flush();
+  await analytics.close();
   await fastify.close();
   await db.close();
   process.exit(0);

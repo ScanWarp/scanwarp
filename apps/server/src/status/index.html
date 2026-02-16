@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ScanWarp — Status</title>
+  <meta name="description" content="Real-time system status for ScanWarp monitored services." />
+  <meta name="theme-color" content="#F2EBE0" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3e%3crect width='32' height='32' fill='%23a44200' rx='0'/%3e%3crect x='8' y='8' width='6' height='6' fill='%23FAF6F0'/%3e%3crect x='18' y='8' width='6' height='6' fill='%23FAF6F0'/%3e%3crect x='8' y='18' width='6' height='6' fill='%23FAF6F0'/%3e%3c/svg%3e" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet" />
+  <style>
+    *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+    :root {
+      --sand-light: #F2EBE0;
+      --sand: #E8DCC8;
+      --sand-dark: #D4C4A8;
+      --brown: #6d5537;
+      --brown-dark: #5C4A32;
+      --brown-darker: #3D2E1C;
+      --cream: #FAF6F0;
+      --charcoal: #2A2318;
+      --orange: #a44200;
+      --glow: #E8863E;
+      --red: #ba4135;
+      --green: #2c701d;
+      --green-light: #6DBF5A;
+      --blue: #4A7FB5;
+    }
+
+    body {
+      background: var(--sand-light);
+      color: var(--brown-darker);
+      font-family: 'Space Mono', monospace;
+      line-height: 1.7;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Scanline overlay */
+    body::after {
+      content: '';
+      position: fixed;
+      top: 0; left: 0;
+      width: 100%; height: 100%;
+      pointer-events: none;
+      z-index: 9999;
+      background: repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(0,0,0,0.015) 2px, rgba(0,0,0,0.015) 4px);
+    }
+
+    .pixel { font-family: 'Press Start 2P', monospace; }
+    .mono { font-family: 'Space Mono', monospace; }
+    .container { max-width: 48rem; margin: 0 auto; padding: 0 1.5rem; }
+
+    /* Header */
+    .header {
+      border-bottom: 3px solid var(--brown-dark);
+      background: var(--sand-light);
+      padding: 1.5rem 0;
+    }
+    .header-inner {
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .logo {
+      display: flex; align-items: center; gap: 0.75rem;
+    }
+    .auto-refresh {
+      font-size: 0.7rem; color: var(--brown);
+    }
+    .live-dot {
+      display: inline-block; width: 6px; height: 6px;
+      background: var(--green-light); margin-right: 6px;
+      vertical-align: middle;
+      animation: blink 2s infinite;
+    }
+
+    /* Overall status banner */
+    .banner {
+      margin-top: 2rem;
+      background: var(--cream);
+      border: 3px solid var(--green);
+      padding: 1.5rem;
+    }
+    .banner.degraded { border-color: var(--red); }
+    .banner-status {
+      display: flex; align-items: center; gap: 0.75rem;
+    }
+    .status-dot {
+      width: 14px; height: 14px; flex-shrink: 0;
+    }
+    .status-dot.ok { background: var(--green); }
+    .status-dot.bad { background: var(--red); animation: blink 2s infinite; }
+    .banner h1 { font-size: 0.7rem; letter-spacing: 1px; }
+    .banner p { font-size: 0.8rem; color: var(--brown); margin-top: 0.5rem; margin-left: 1.75rem; }
+    .summary-counts {
+      display: flex; gap: 1.5rem; margin-top: 0.75rem; margin-left: 1.75rem;
+    }
+    .summary-counts span { font-size: 0.7rem; }
+    .count-up { color: var(--green); font-weight: bold; }
+    .count-down { color: var(--red); font-weight: bold; }
+    .count-total { color: var(--brown); font-weight: bold; }
+    .count-incidents { color: var(--orange); font-weight: bold; }
+
+    /* Section headers */
+    .section { margin-top: 2.5rem; }
+    .section-title {
+      font-size: 0.45rem; letter-spacing: 3px;
+      text-transform: uppercase; color: var(--orange);
+      margin-bottom: 0.75rem;
+    }
+
+    /* Monitor rows */
+    .monitor-list {
+      background: var(--cream);
+      border: 3px solid var(--brown-dark);
+    }
+    .monitor-row {
+      padding: 1rem 1.25rem;
+      border-bottom: 1px solid var(--sand-dark);
+    }
+    .monitor-row:last-child { border-bottom: none; }
+    .monitor-header {
+      display: flex; align-items: center; justify-content: space-between;
+      margin-bottom: 0.5rem;
+    }
+    .monitor-name {
+      display: flex; align-items: center; gap: 0.5rem;
+      font-size: 0.8rem;
+    }
+    .monitor-dot {
+      width: 8px; height: 8px; flex-shrink: 0;
+    }
+    .monitor-dot.up { background: var(--green-light); }
+    .monitor-dot.down { background: var(--red); animation: blink 2s infinite; }
+    .monitor-dot.unknown { background: var(--sand-dark); }
+    .monitor-meta {
+      display: flex; align-items: center; gap: 1rem;
+      font-size: 0.7rem; color: var(--brown);
+    }
+    .uptime-pct { font-weight: bold; }
+    .monitor-status-label {
+      text-transform: uppercase; letter-spacing: 1px; font-size: 0.5rem;
+    }
+    .monitor-status-label.up { color: var(--green); }
+    .monitor-status-label.down { color: var(--red); }
+    .monitor-status-label.unknown { color: var(--brown); }
+
+    /* Uptime bar */
+    .uptime-bar {
+      display: flex; gap: 1px; height: 20px; align-items: flex-end;
+    }
+    .uptime-bar .bar {
+      flex: 1; min-width: 2px; border-radius: 1px;
+    }
+    .bar.up { background: var(--green-light); height: 60%; }
+    .bar.down { background: var(--red); height: 100%; }
+    .bar.unknown { background: var(--sand-dark); height: 30%; opacity: 0.3; }
+    .uptime-labels {
+      display: flex; justify-content: space-between;
+      margin-top: 4px;
+      font-size: 9px; color: var(--brown);
+    }
+
+    /* Provider grid */
+    .provider-grid {
+      background: var(--cream);
+      border: 3px solid var(--brown-dark);
+    }
+    .provider-row {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0.75rem 1.25rem;
+      border-bottom: 1px solid var(--sand-dark);
+    }
+    .provider-row:last-child { border-bottom: none; }
+    .provider-name {
+      display: flex; align-items: center; gap: 0.5rem;
+      font-size: 0.8rem;
+    }
+    .provider-status {
+      text-transform: uppercase; font-size: 0.45rem;
+      letter-spacing: 1px;
+    }
+    .provider-status.operational { color: var(--green); }
+    .provider-status.degraded { color: var(--orange); }
+    .provider-status.down { color: var(--red); }
+
+    /* Incident timeline */
+    .incident-list { display: flex; flex-direction: column; gap: 0.75rem; }
+    .incident-card {
+      background: var(--cream);
+      border: 3px solid var(--brown-dark);
+      padding: 1rem 1.25rem;
+    }
+    .incident-card.open { border-color: var(--red); }
+    .incident-header {
+      display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+    }
+    .incident-badges {
+      display: flex; align-items: center; gap: 0.5rem;
+    }
+    .badge {
+      font-size: 0.35rem; letter-spacing: 1px; text-transform: uppercase;
+      padding: 0.2rem 0.5rem; border: 1px solid;
+    }
+    .badge-critical { border-color: var(--red); color: var(--red); }
+    .badge-high { border-color: var(--orange); color: var(--orange); }
+    .badge-warning { border-color: var(--orange); color: var(--orange); }
+    .badge-info { border-color: var(--brown); color: var(--brown); }
+    .badge-resolved { color: var(--green); }
+    .badge-open { color: var(--red); }
+    .incident-time { font-size: 0.7rem; color: var(--brown); white-space: nowrap; }
+    .incident-text { font-size: 0.8rem; color: var(--brown-darker); margin-top: 0.5rem; }
+    .incident-duration { font-size: 0.65rem; color: var(--brown); margin-top: 0.25rem; }
+
+    /* Uptime report card */
+    .sla-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+      gap: 1rem;
+    }
+    .sla-card {
+      background: var(--cream);
+      border: 3px solid var(--brown-dark);
+      padding: 1.25rem;
+    }
+    .sla-label { font-size: 0.65rem; color: var(--brown); margin-bottom: 0.25rem; }
+    .sla-value { font-size: 1.5rem; font-weight: bold; color: var(--brown-darker); }
+    .sla-value.good { color: var(--green); }
+    .sla-value.warn { color: var(--orange); }
+    .sla-value.bad { color: var(--red); }
+
+    /* Empty state */
+    .empty {
+      background: var(--cream);
+      border: 3px solid var(--brown-dark);
+      padding: 2rem;
+      text-align: center;
+      font-size: 0.8rem;
+      color: var(--brown);
+    }
+
+    /* Footer */
+    .footer {
+      border-top: 3px solid var(--brown-dark);
+      padding: 2rem 0;
+      text-align: center;
+      margin-top: 3rem;
+    }
+    .footer p { font-size: 0.7rem; color: var(--brown); }
+    .footer a { color: var(--orange); text-decoration: none; }
+    .footer a:hover { color: var(--glow); }
+
+    /* Loading */
+    .loading {
+      text-align: center; padding: 4rem 0;
+      font-size: 0.7rem; color: var(--brown);
+    }
+
+    @keyframes blink {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.3; }
+    }
+
+    @media (max-width: 640px) {
+      .summary-counts { flex-wrap: wrap; gap: 0.75rem; }
+      .sla-grid { grid-template-columns: 1fr 1fr; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Header -->
+  <div class="header">
+    <div class="container header-inner">
+      <div class="logo">
+        <svg width="28" height="28" viewBox="0 0 28 28" xmlns="http://www.w3.org/2000/svg">
+          <rect width="28" height="28" fill="#a44200" stroke="#5C4A32" stroke-width="2" />
+          <rect x="6" y="6" width="5" height="5" fill="#FAF6F0" />
+          <rect x="14" y="6" width="5" height="5" fill="#FAF6F0" />
+          <rect x="6" y="14" width="5" height="5" fill="#FAF6F0" />
+        </svg>
+        <span class="pixel" style="font-size:0.7rem; letter-spacing:2px; color:var(--brown-darker);">SCANWARP STATUS</span>
+      </div>
+      <span class="auto-refresh"><span class="live-dot"></span>Auto-refreshes every 30s</span>
+    </div>
+  </div>
+
+  <div class="container">
+    <div id="app" class="loading pixel">Loading status...</div>
+  </div>
+
+  <footer class="footer">
+    <div class="container">
+      <p>Powered by <a href="/landing">ScanWarp</a></p>
+    </div>
+  </footer>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+
+    function timeAgo(dateStr) {
+      const diff = (Date.now() - new Date(dateStr).getTime()) / 1000;
+      if (diff < 60) return 'just now';
+      if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+      if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+      return `${Math.floor(diff / 86400)}d ago`;
+    }
+
+    function escapeHtml(str) {
+      const el = document.createElement('span');
+      el.textContent = str || '';
+      return el.innerHTML;
+    }
+
+    async function fetchJSON(url) {
+      const res = await fetch(url);
+      if (!res.ok) return null;
+      return res.json();
+    }
+
+    async function loadStatus() {
+      const [healthData, monitorsData, incidentsData, slaData] = await Promise.all([
+        fetchJSON('/provider-status'),
+        fetchJSON('/monitors'),
+        fetchJSON('/incidents?limit=10'),
+        fetchJSON('/api/uptime-report'),
+      ]);
+
+      const monitors = monitorsData?.monitors ?? [];
+      const incidents = incidentsData?.incidents ?? [];
+      const providers = healthData?.providers ?? [];
+      const sla = slaData ?? null;
+
+      const openIncidents = incidents.filter(i => i.status === 'open');
+      const upCount = monitors.filter(m => m.status === 'up').length;
+      const downCount = monitors.filter(m => m.status === 'down').length;
+      const allUp = !healthData?.hasIssues && downCount === 0 && openIncidents.length === 0;
+
+      let html = '';
+
+      // Overall status banner
+      html += `
+        <div class="banner ${allUp ? '' : 'degraded'}">
+          <div class="banner-status">
+            <span class="status-dot ${allUp ? 'ok' : 'bad'}"></span>
+            <h1 class="pixel">${allUp ? 'All Systems Operational' : 'Some Systems Degraded'}</h1>
+          </div>
+          <p>${allUp
+            ? 'Everything is running smoothly.'
+            : openIncidents.length > 0
+              ? `${openIncidents.length} open incident(s)${healthData?.issueCount ? `, ${healthData.issueCount} provider issue(s)` : ''}.`
+              : `${healthData?.issueCount || 0} provider issue(s) detected.`
+          }</p>
+          ${monitors.length > 0 ? `
+            <div class="summary-counts">
+              <span><span class="count-up">${upCount}</span> up</span>
+              ${downCount > 0 ? `<span><span class="count-down">${downCount}</span> down</span>` : ''}
+              <span><span class="count-total">${monitors.length}</span> monitors</span>
+              ${openIncidents.length > 0 ? `<span><span class="count-incidents">${openIncidents.length}</span> incident(s)</span>` : ''}
+            </div>
+          ` : ''}
+        </div>
+      `;
+
+      // SLA summary
+      if (sla && sla.monitors && sla.monitors.length > 0) {
+        const overallUptime = sla.overall_uptime_pct;
+        const uptimeClass = overallUptime >= 99.9 ? 'good' : overallUptime >= 99 ? 'warn' : 'bad';
+        const mttrMin = sla.mean_time_to_resolve_min;
+
+        html += `
+          <div class="section">
+            <h2 class="section-title pixel">Uptime Report</h2>
+            <div class="sla-grid">
+              <div class="sla-card">
+                <div class="sla-label">Overall Uptime (30d)</div>
+                <div class="sla-value ${uptimeClass}">${overallUptime}%</div>
+              </div>
+              <div class="sla-card">
+                <div class="sla-label">Total Incidents (30d)</div>
+                <div class="sla-value">${sla.total_incidents}</div>
+              </div>
+              <div class="sla-card">
+                <div class="sla-label">Avg. Time to Resolve</div>
+                <div class="sla-value">${mttrMin !== null ? (mttrMin < 60 ? mttrMin + 'm' : Math.floor(mttrMin / 60) + 'h ' + (mttrMin % 60) + 'm') : '--'}</div>
+              </div>
+              <div class="sla-card">
+                <div class="sla-label">Active Monitors</div>
+                <div class="sla-value">${monitors.length}</div>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      // Service monitors
+      if (monitors.length > 0) {
+        html += `
+          <div class="section">
+            <h2 class="section-title pixel">Service Health</h2>
+            <div class="monitor-list">
+              ${monitors.map(m => {
+                const slaMonitor = sla?.monitors?.find(s => s.monitor_id === m.id);
+                const uptimePct = slaMonitor ? slaMonitor.uptime_pct : '--';
+                return `
+                  <div class="monitor-row" data-monitor-id="${m.id}">
+                    <div class="monitor-header">
+                      <div class="monitor-name">
+                        <span class="monitor-dot ${m.status}"></span>
+                        <span>${escapeHtml(m.url)}</span>
+                      </div>
+                      <div class="monitor-meta">
+                        <span class="uptime-pct">${uptimePct}%</span>
+                        <span class="pixel monitor-status-label ${m.status}">${m.status}</span>
+                        ${m.last_checked_at ? `<span>${timeAgo(m.last_checked_at)}</span>` : ''}
+                      </div>
+                    </div>
+                    <div class="uptime-bar" id="bar-${m.id}"></div>
+                    <div class="uptime-labels"><span>90 days ago</span><span>Today</span></div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        `;
+      }
+
+      // External providers
+      if (providers.length > 0) {
+        html += `
+          <div class="section">
+            <h2 class="section-title pixel">External Providers</h2>
+            <div class="provider-grid">
+              ${providers.map(p => {
+                const statusClass = p.status === 'operational' ? 'operational' : p.status === 'degraded' ? 'degraded' : 'down';
+                return `
+                  <div class="provider-row">
+                    <div class="provider-name">
+                      <span class="monitor-dot ${p.status === 'operational' ? 'up' : p.status === 'degraded' ? 'unknown' : 'down'}"></span>
+                      <span>${escapeHtml(p.displayName)}</span>
+                    </div>
+                    <div>
+                      <span class="pixel provider-status ${statusClass}">${p.status}</span>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        `;
+      }
+
+      // Recent incidents
+      html += `<div class="section"><h2 class="section-title pixel">Recent Incidents</h2>`;
+      if (incidents.length === 0) {
+        html += `<div class="empty">No recent incidents. All clear!</div>`;
+      } else {
+        html += `<div class="incident-list">`;
+        for (const inc of incidents.slice(0, 8)) {
+          const isResolved = inc.status === 'resolved';
+          const severityClass = `badge-${inc.severity}`;
+          let duration = '';
+          if (inc.resolved_at) {
+            const min = Math.round((new Date(inc.resolved_at) - new Date(inc.created_at)) / 60000);
+            duration = min < 60 ? `${min}m` : `${Math.floor(min / 60)}h ${min % 60}m`;
+          }
+
+          html += `
+            <div class="incident-card ${isResolved ? '' : 'open'}">
+              <div class="incident-header">
+                <div class="incident-badges">
+                  <span class="monitor-dot ${isResolved ? 'up' : 'down'}"></span>
+                  <span class="pixel badge ${severityClass}">${inc.severity}</span>
+                  <span class="pixel badge ${isResolved ? 'badge-resolved' : 'badge-open'}" style="border:none;">
+                    ${isResolved ? 'Resolved' : 'Open'}
+                  </span>
+                </div>
+                <div>
+                  <span class="incident-time">${timeAgo(inc.created_at)}</span>
+                  ${duration ? `<span class="incident-duration" style="margin-left:0.5rem;">${duration}</span>` : ''}
+                </div>
+              </div>
+              <p class="incident-text">${escapeHtml(inc.diagnosis_text || 'Investigating...')}</p>
+            </div>
+          `;
+        }
+        html += `</div>`;
+      }
+      html += `</div>`;
+
+      $('app').innerHTML = html;
+      $('app').classList.remove('loading');
+
+      // Load uptime bars for each monitor
+      for (const m of monitors) {
+        loadUptimeBar(m);
+      }
+    }
+
+    async function loadUptimeBar(monitor) {
+      const data = await fetchJSON(`/monitors/${monitor.id}/uptime?days=90`);
+      const history = data?.history ?? [];
+      const barEl = document.getElementById(`bar-${monitor.id}`);
+      if (!barEl) return;
+
+      const historyMap = new Map();
+      for (const h of history) historyMap.set(h.date, h);
+
+      const today = new Date();
+      let barsHtml = '';
+      for (let i = 0; i < 90; i++) {
+        const d = new Date(today);
+        d.setDate(d.getDate() - (89 - i));
+        const dateStr = d.toISOString().split('T')[0];
+        const summary = historyMap.get(dateStr);
+
+        if (summary) {
+          const pct = summary.total_checks > 0 ? (summary.up_checks / summary.total_checks * 100) : 100;
+          const status = summary.down_checks > 0 ? (pct < 50 ? 'down' : 'up') : 'up';
+          barsHtml += `<div class="bar ${status}" title="${dateStr}: ${pct.toFixed(1)}% uptime (${summary.total_checks} checks)"></div>`;
+        } else if (i === 89) {
+          barsHtml += `<div class="bar ${monitor.status}" title="${dateStr}: ${monitor.status}"></div>`;
+        } else {
+          barsHtml += `<div class="bar unknown" title="${dateStr}: no data"></div>`;
+        }
+      }
+      barEl.innerHTML = barsHtml;
+    }
+
+    // Initial load
+    loadStatus();
+
+    // Auto-refresh every 30s
+    setInterval(loadStatus, 30000);
+  </script>
+
+</body>
+</html>
