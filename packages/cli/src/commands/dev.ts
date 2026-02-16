@@ -10,6 +10,7 @@ import { AnalysisEngine } from '../dev/analysis-engine.js';
 import { SchemaTracker } from '../dev/analyzers/schema-drift.js';
 import { BROWSER_MONITOR_SCRIPT } from '../dev/browser-monitor-script.js';
 import { checkAllPages, formatResultsTable, getResultsSummary, type PageCheckResult } from '../dev/page-checker.js';
+import type { DependencyGraph } from '../dev/dependency-tracker.js';
 
 interface DevOptions {
   command?: string;
@@ -76,6 +77,10 @@ interface MemoryStore {
   startedAt: number;
   /** Page health check results */
   pageHealth: PageCheckResult[];
+  /** Dependency graph for smart re-testing */
+  dependencyGraph: DependencyGraph | null;
+  /** Project root directory */
+  cwd: string;
 }
 
 /** Stored result from checking a single route */
@@ -523,6 +528,8 @@ async function startLocalServer(
     schemaTracker: new SchemaTracker(),
     startedAt: Date.now(),
     pageHealth: [],
+    dependencyGraph: null,
+    cwd: process.cwd(),
   };
 
   const server = createServer((req, res) => {

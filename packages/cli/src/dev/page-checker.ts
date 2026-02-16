@@ -12,6 +12,19 @@ export interface PageCheckResult {
   contentLength: number;
   issues: string[];
   checkedAt: number;
+  /** HTML content of the response (for diagnosis) */
+  htmlContent?: string;
+  /** AI-generated diagnosis and fix suggestion */
+  diagnosis?: PageDiagnosis;
+}
+
+export interface PageDiagnosis {
+  likelyCause: string;
+  suggestedFix: string;
+  affectedFiles: string[];
+  confidence: 'high' | 'medium' | 'low';
+  autoFixAvailable: boolean;
+  fixCommand?: string;
 }
 
 export interface PageHealthOptions {
@@ -112,6 +125,7 @@ export async function checkPage(
       contentLength,
       issues,
       checkedAt: Date.now(),
+      htmlContent: status !== 'ok' ? text : undefined, // Only store HTML for failed checks
     };
   } catch (error) {
     clearTimeout(timeout);

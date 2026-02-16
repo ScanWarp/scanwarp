@@ -44,6 +44,9 @@
   "homepage": "https://scanwarp.com",
   "dependencies": {
     "@anthropic-ai/sdk": "^0.74.0",
+    "@babel/parser": "^7.29.0",
+    "@babel/traverse": "^7.29.0",
+    "@babel/types": "^7.29.0",
     "@modelcontextprotocol/sdk": "^1.26.0",
     "@scanwarp/core": "^0.3.0",
     "axios": "^1.13.5",
@@ -54,6 +57,7 @@
     "ora": "^9.3.0"
   },
   "devDependencies": {
+    "@types/babel__traverse": "^7.28.0",
     "@types/inquirer": "^9.0.9",
     "@types/node": "^20.11.0",
     "typescript": "^5.3.3"
