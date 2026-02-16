@@ -5,14 +5,14 @@
  * tests, and (eventually) auto-generated OpenAPI docs.
  */
 
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 // ── Primitives ──
 
 const uuid = z.string().min(1).max(200);
 const safeString = z.string().min(1).max(2000);
-const email = z.email();
-const url = z.url().max(2048);
+const email = z.string().email();
+const url = z.string().url().max(2048);
 const webhookUrl = z.string().min(1).max(2048);
 const positiveInt = z.number().int().positive();
 
@@ -164,7 +164,7 @@ export function validate<T>(
   reply.code(400).send({
     error: 'Validation failed',
     issues: result.error.issues.map((i) => ({
-      path: i.path.join('.'),
+      path: i.path.map(String).join('.'),
       message: i.message,
     })),
   });
