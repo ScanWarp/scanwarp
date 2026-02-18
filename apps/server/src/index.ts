@@ -79,14 +79,24 @@ if (fs.existsSync(dashboardDir) && fs.existsSync(path.join(dashboardDir, 'index.
   fastify.register(fastifyStatic, {
     root: dashboardDir,
     prefix: '/',
-    decorateReply: false,
     // Don't interfere with API routes
     wildcard: false,
+    // Set correct MIME types for JavaScript modules
+    setHeaders: (res, filePath) => {
+      if (filePath.endsWith('.js') || filePath.endsWith('.mjs')) {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      } else if (filePath.endsWith('.ts') || filePath.endsWith('.tsx')) {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      } else if (filePath.endsWith('.css')) {
+        res.setHeader('Content-Type', 'text/css; charset=utf-8');
+      }
+    },
   });
 
   // SPA fallback: serve index.html for any non-API, non-file route
   fastify.setNotFoundHandler(async (_request, reply) => {
-    return reply.sendFile('index.html', dashboardDir);
+    reply.type('text/html');
+    return fs.readFileSync(path.join(dashboardDir, 'index.html'), 'utf-8');
   });
 
   console.log('Dashboard enabled — serving from', dashboardDir);
